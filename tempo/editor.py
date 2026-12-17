@@ -7,7 +7,7 @@ import customtkinter as ctk
 from openpyxl.utils import column_index_from_string, get_column_letter
 
 from . import APP_NAME, i18n, planner, projects, theme as T
-from .config import DEFAULT_HEADERS, DEFAULT_LAYOUT, DEFAULT_PATTERNS, MONTH_FILE
+from .config import DEFAULT_HEADERS, DEFAULT_LAYOUT, DEFAULT_PATTERNS, MONTH_FILE, SPLITS
 from .i18n import t
 
 
@@ -147,28 +147,42 @@ class ProjectEditor(ctk.CTkToplevel):
         self.v_file = tk.StringVar(value=self.p.get("file_pattern", DEFAULT_PATTERNS["file"]))
         self.v_folder = tk.StringVar(value=self.p.get("folder_pattern", DEFAULT_PATTERNS["folder"]))
         self.v_zip = tk.StringVar(value=self.p.get("zip_pattern", DEFAULT_PATTERNS["zip"]))
+        self.v_year = tk.StringVar(value=self.p.get("year_pattern", DEFAULT_PATTERNS["year"]))
+        self.split = self.p.get("split", "month")
         self.v_head = tk.StringVar(value=", ".join(self.p.get("headers", DEFAULT_HEADERS)))
         self.v_row = tk.StringVar(value=str(lay["first_row"]))
         self.v_col = tk.StringVar(value=get_column_letter(int(lay["first_col"])))
         self.v_weeks = tk.StringVar(value=str(lay["weeks"]))
         self.v_prefix = tk.StringVar(value=str(lay["code_prefix"]))
         c.grid_columnconfigure(1, weight=1)
-        rows = ((t("e_file"), self.v_file), (t("e_folder"), self.v_folder), (t("e_zip"), self.v_zip),
-                (t("e_headers"), self.v_head))
-        for i, (label, v) in enumerate(rows):
-            ctk.CTkLabel(c, text=label, font=self.F(12), text_color=T.INK2).grid(row=i, column=0, sticky="w", padx=14, pady=(12 if i == 0 else 4, 4))
-            self._entry(c, v).grid(row=i, column=1, sticky="ew", padx=(0, 14), pady=(12 if i == 0 else 4, 4))
-        self.example = ctk.CTkLabel(c, text="", font=self.F(11), text_color=T.INK3, anchor="w")
-        self.example.grid(row=4, column=0, columnspan=2, sticky="w", padx=14)
-        for v in (self.v_file, self.v_folder, self.v_zip):
+        labels = {k: t("split_" + k) for k in SPLITS}
+        ctk.CTkLabel(c, text=t("e_split"), font=self.F(12), text_color=T.INK2).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 4))
+        seg = ctk.CTkSegmentedButton(c, values=[labels[k] for k in SPLITS], height=28, font=self.F(12),
+                                     command=lambda v: self._set_split(next(k for k in SPLITS if labels[k] == v)),
+                                     selected_color=T.SURFACE, selected_hover_color=T.SURFACE, unselected_color=T.INSET,
+                                     unselected_hover_color=T.LINE, text_color=T.INK, fg_color=T.INSET)
+        seg.set(labels.get(self.split, labels["month"]))
+        seg.grid(row=0, column=1, sticky="w", pady=(12, 4))
+        rows = ((t("e_file"), self.v_file), (t("e_year_file"), self.v_year), (t("e_folder"), self.v_folder),
+                (t("e_zip"), self.v_zip), (t("e_headers"), self.v_head))
+        self.pat_rows = {}
+        for i, (label, v) in enumerate(rows, start=1):
+            lb = ctk.CTkLabel(c, text=label, font=self.F(12), text_color=T.INK2)
+            lb.grid(row=i, column=0, sticky="w", padx=14, pady=4)
+            en = self._entry(c, v)
+            en.grid(row=i, column=1, sticky="ew", padx=(0, 14), pady=4)
+            self.pat_rows[str(v)] = (lb, en)
+        self.example = ctk.CTkLabel(c, text="", font=self.F(11), text_color=T.INK3, anchor="w", justify="left")
+        self.example.grid(row=6, column=0, columnspan=2, sticky="w", padx=14)
+        for v in (self.v_file, self.v_year, self.v_folder, self.v_zip):
             v.trace_add("write", lambda *a: self._example())
-        self._example()
+        self._set_split(self.split)
         ctk.CTkLabel(c, text="{year}  {phase}  {n}  {mon}", font=self.F(11),
-                     text_color=T.INK3).grid(row=5, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 10))
+                     text_color=T.INK3).grid(row=7, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 10))
         sep = ctk.CTkFrame(c, fg_color=T.LINE, height=1)
-        sep.grid(row=6, column=0, columnspan=2, sticky="ew", padx=14)
+        sep.grid(row=8, column=0, columnspan=2, sticky="ew", padx=14)
         lay_f = ctk.CTkFrame(c, fg_color="transparent")
-        lay_f.grid(row=7, column=0, columnspan=2, sticky="ew", padx=10, pady=12)
+        lay_f.grid(row=9, column=0, columnspan=2, sticky="ew", padx=10, pady=12)
         for label, v, w in ((t("e_first_row"), self.v_row, 60), (t("e_first_col"), self.v_col, 60),
                         (t("e_weeks"), self.v_weeks, 60), (t("e_prefix"), self.v_prefix, 70)):
             f = ctk.CTkFrame(lay_f, fg_color="transparent")
@@ -176,11 +190,23 @@ class ProjectEditor(ctk.CTkToplevel):
             ctk.CTkLabel(f, text=label, font=self.F(11), text_color=T.INK2).pack(anchor="w")
             self._entry(f, v, width=w).pack(anchor="w")
 
+    def _set_split(self, split):
+        """ซ่อนช่องชื่อไฟล์ที่ไม่ได้ใช้ (รายเดือน/รายปี)"""
+        self.split = split
+        for v, on in ((self.v_file, split != "year"), (self.v_year, split != "month")):
+            for w in self.pat_rows[str(v)]:
+                w.grid() if on else w.grid_remove()
+        self._example()
+
     def _example(self):
         try:
-            fn = self.v_file.get().format(n=1, mon=MONTH_FILE[0], phase="PH1", year=2027)
             fo = self.v_folder.get().format(year=2027, phase="PH1")
-            self.example.configure(text="%s/%s" % (fo, fn), text_color=T.INK3)
+            names = []
+            if self.split != "year":
+                names.append(self.v_file.get().format(n=1, mon=MONTH_FILE[0], phase="PH1", year=2027))
+            if self.split != "month":
+                names.append(self.v_year.get().format(phase="PH1", year=2027))
+            self.example.configure(text="\n".join("%s/%s" % (fo, fn) for fn in names), text_color=T.INK3)
         except Exception:
             self.example.configure(text=t("e_bad_pattern"), text_color=T.DANGER)
 
@@ -273,6 +299,7 @@ class ProjectEditor(ctk.CTkToplevel):
         p["phases"] = phases
         p["skip_songkran"], p["skip_year_end"] = self.skip_s.get(), self.skip_y.get()
         p["file_pattern"], p["folder_pattern"], p["zip_pattern"] = self.v_file.get(), self.v_folder.get(), self.v_zip.get()
+        p["split"], p["year_pattern"] = self.split, self.v_year.get()
         p["headers"] = [h.strip() for h in self.v_head.get().split(",")]
         p["layout"] = self._layout()
         errs = projects.validate(p)
@@ -280,6 +307,7 @@ class ProjectEditor(ctk.CTkToplevel):
             p["file_pattern"].format(n=1, mon="Jan", phase="P", year=2000)
             p["folder_pattern"].format(phase="P", year=2000)
             p["zip_pattern"].format(year=2000)
+            p["year_pattern"].format(phase="P", year=2000)
         except Exception:
             errs.append(t("v_patterns"))
         if errs:

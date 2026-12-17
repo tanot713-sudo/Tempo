@@ -30,6 +30,8 @@ class Options:
     headers: list = None
     project_name: str = ""
     overrides: dict = None          # {phase: {"YYYY-MM-DD" วันเดิม: "YYYY-MM-DD" วันใหม่ | "skip"}}
+    split: str = "month"            # month | year | both
+    year_pattern: str = DEFAULT_PATTERNS["year"]
 
 
 @dataclass
@@ -258,6 +260,7 @@ def generate(opts, closed, sources=None, progress=None):
     for ph, cfg in opts.phases.items():
         folder = opts.folder_pattern.format(year=year, phase=ph)
         (out_dir / folder).mkdir(parents=True, exist_ok=True)
+        year_rows = []
         for m in range(1, 13):
             dates = month_dates(year, m, cfg["weekday"], cfg["fallback"], closed, skipw, res.log, ph, (opts.overrides or {}).get(ph))
             rows = []
@@ -268,15 +271,22 @@ def generate(opts, closed, sources=None, progress=None):
                     rows.append((eq, pol, d))
             for _, _, d in rows:
                 assert d.weekday() < 5 and d not in closed, "วันที่ไม่ถูกต้อง %s" % d
-            fn = opts.file_pattern.format(n=m, mon=MONTH_FILE[m - 1], phase=ph, year=year)
-            p = out_dir / folder / fn
-            write_month_xlsx(p, rows, opts.headers)
-            res.files.append((p, "%s/%s" % (folder, fn)))
+            year_rows += rows
+            if opts.split != "year":
+                fn = opts.file_pattern.format(n=m, mon=MONTH_FILE[m - 1], phase=ph, year=year)
+                p = out_dir / folder / fn
+                write_month_xlsx(p, rows, opts.headers)
+                res.files.append((p, "%s/%s" % (folder, fn)))
             res.total_rows += len(rows)
             res.summary.append((ph, m, len(rows), ", ".join(d.strftime("%d/%m (%a)") for d in dates)))
             step += 1
             if progress:
                 progress(step, total_steps, t("p_progress", ph=ph, m=m))
+        if opts.split in ("year", "both"):              # ไฟล์เดียวทั้งปี รูปแบบเดียวกับไฟล์รายเดือน เรียง ม.ค. -> ธ.ค.
+            fn = opts.year_pattern.format(phase=ph, year=year)
+            p = out_dir / folder / fn
+            write_month_xlsx(p, year_rows, opts.headers)
+            res.files.append((p, "%s/%s" % (folder, fn)))
     if opts.make_zip:
         res.zip_path = out_dir / opts.zip_pattern.format(year=year)
         with zipfile.ZipFile(res.zip_path, "w", zipfile.ZIP_DEFLATED) as z:

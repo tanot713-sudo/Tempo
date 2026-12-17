@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import pytest
 
 from tempo import planner, projects, report
 from tempo.calendar_view import move_targets
@@ -84,3 +85,36 @@ def test_summary_report(tmp_path):
     xlsx, page = report.write(p, 2026, HOL, tmp_path)
     html = page.read_text(encoding="utf-8")
     assert xlsx.exists() and "class=\"d manual\"" in html and "class=\"d shift\"" in html and "วันเฉลิมฯ" in html
+
+
+def _sheet(path):
+    import openpyxl
+    wb = openpyxl.load_workbook(path)
+    ws = wb.active
+    rows = [tuple(c.value for c in r) for r in ws.iter_rows()]
+    fmts = {ws.cell(r, c).number_format for r in range(2, ws.max_row + 1) for c in (3, 4)}
+    return wb.sheetnames, rows, fmts
+
+
+@pytest.mark.parametrize("split", ["month", "year", "both"])
+def test_yearly_file_has_the_monthly_format(tmp_path, split):
+    """ไฟล์รายปีต้องเหมือนไฟล์รายเดือนทุกอย่าง (Sheet1, หัวคอลัมน์, mm-dd-yy) แค่รวม ม.ค.-ธ.ค. ไว้ในไฟล์เดียว"""
+    p = projects.default_project()
+    p["split"] = split
+    res = planner.generate(projects.options_for(p, 2026, tmp_path), HOL)
+    names = sorted(a for _, a in res.files)
+    monthly = [a for a in names if "Import PM  file PH1 " in a and not a.endswith("2026.xlsx")]
+    yearly = [a for a in names if a.endswith("Import PM  file PH1 2026.xlsx")]
+    assert len(monthly) == (0 if split == "year" else 12)
+    assert len(yearly) == (0 if split == "month" else 1)
+    assert len(res.files) == {"month": 24, "year": 2, "both": 26}[split]
+    if split == "both":
+        sheets, yrows, fmts = _sheet(tmp_path / yearly[0])
+        assert sheets == ["Sheet1"] and fmts == {"mm-dd-yy"}
+        assert yrows[0] == ("Equipment No", "Policy No", "Plan Start", "Plan Finish")
+        expect = []
+        for m in range(1, 13):
+            f = next(a for a in monthly if a.split("/")[-1].startswith("%d." % m))
+            expect += _sheet(tmp_path / f)[1][1:]
+        assert yrows[1:] == expect
+        assert sum(len(_sheet(tmp_path / a)[1]) - 1 for a in names if "/PH" in a and a.endswith("2026.xlsx")) == res.total_rows

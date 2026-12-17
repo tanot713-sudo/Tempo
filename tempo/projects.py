@@ -17,6 +17,7 @@ def default_project():
         "skip_songkran": True, "skip_year_end": True,
         "file_pattern": DEFAULT_PATTERNS["file"], "folder_pattern": DEFAULT_PATTERNS["folder"],
         "zip_pattern": DEFAULT_PATTERNS["zip"], "headers": list(DEFAULT_HEADERS), "out": "",
+        "split": "month", "year_pattern": DEFAULT_PATTERNS["year"],
     }
 
 
@@ -53,6 +54,8 @@ def validate(p):
         err.append(t("v_phase_pat"))
     if "{n}" not in fp and "{mon}" not in fp:
         err.append(t("v_n_pat"))
+    if p.get("split", "month") != "month" and "{phase}" not in p.get("year_pattern", "") + dp:
+        err.append(t("v_phase_pat"))
     if len(p.get("headers", [])) != 4:
         err.append(t("v_headers"))
     return err
@@ -65,7 +68,8 @@ def options_for(p, year, out_dir):
                    layout=p.get("layout"), file_pattern=p.get("file_pattern", DEFAULT_PATTERNS["file"]),
                    folder_pattern=p.get("folder_pattern", DEFAULT_PATTERNS["folder"]),
                    zip_pattern=p.get("zip_pattern", DEFAULT_PATTERNS["zip"]), headers=p.get("headers"),
-                   project_name=p.get("name", ""), overrides=overrides_for(p, year))
+                   project_name=p.get("name", ""), overrides=overrides_for(p, year),
+                   split=p.get("split", "month"), year_pattern=p.get("year_pattern", DEFAULT_PATTERNS["year"]))
 
 
 def overrides_for(p, year):
@@ -176,7 +180,8 @@ def inputs_fingerprint(p, year, closed):
     import hashlib
     data = {"closed": sorted(d.isoformat() for d in closed), "phases": p.get("phases"),
             "ov": overrides_for(p, year), "s": p.get("skip_songkran", True), "y": p.get("skip_year_end", True),
-            "layout": p.get("layout"), "pat": [p.get("file_pattern"), p.get("folder_pattern"), p.get("zip_pattern")]}
+            "layout": p.get("layout"), "pat": [p.get("file_pattern"), p.get("folder_pattern"), p.get("zip_pattern")],
+            "split": [p.get("split", "month"), p.get("year_pattern")], "head": p.get("headers")}
     return hashlib.sha1(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

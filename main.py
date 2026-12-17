@@ -2,8 +2,9 @@
 import sys
 
 
-def selftest(out_path):
-    """ตรวจว่า exe ที่ build มีไฟล์/ไลบรารีครบ: python main.py --selftest ผลลัพธ์.txt"""
+def selftest(out_path, sample=None):
+    """ตรวจว่า exe ที่ build มีไฟล์/ไลบรารีครบ: python main.py --selftest ผลลัพธ์.txt [ไฟล์ประกาศ.pdf]
+    ถ้าให้ไฟล์ประกาศมาด้วย จะอ่านจริงด้วย OCR เพื่อตรวจว่า Tesseract ที่ตัดแต่งแล้วยังทำงานครบ"""
     import tempfile
     lines, ok = [], True
     try:
@@ -19,6 +20,10 @@ def selftest(out_path):
         thai = any("\u0e00" <= ch <= "\u0e7f" for _, n in hol for ch in n)
         lines.append("holidays 2027: %d rows, thai_names=%s" % (len(hol), thai))
         ok &= len(hol) >= 15 and thai
+        hol_en = library_holidays(2027, language="en_US")
+        eng = sum(not any("\u0e00" <= ch <= "\u0e7f" for ch in n) for _, n in hol_en)
+        lines.append("holidays 2027 en: %d of %d names in English" % (eng, len(hol_en)))
+        ok &= eng == len(hol_en)
         with tempfile.TemporaryDirectory() as td:
             res = planner.generate(options_for(default_project(), 2027, td), {d: n for d, n in hol})
             lines.append("generate: %d files, %d rows, zip=%s" % (len(res.files), res.total_rows, res.zip_path.exists()))
@@ -46,8 +51,17 @@ def selftest(out_path):
             xl, page = report.write(proj, 2027, {d: n for d, n in hol}, td)
             lines.append("summary: xlsx=%s html=%s" % (xl.exists(), page.exists()))
             ok &= xl.exists() and page.exists()
-        import tkinterdnd2  # noqa: F401  (ลากไฟล์มาวาง)
-        lines.append("dnd lib: ok")
+        import tkinter as tk
+        from tkinterdnd2 import TkinterDnD               # ลากไฟล์มาวาง: ต้องโหลด tkdnd ของระบบนี้ได้
+        root = tk.Tk()
+        root.withdraw()
+        lines.append("dnd: tkdnd %s" % TkinterDnD._require(root))
+        root.destroy()
+        if sample:
+            from tempo.pdf_import import import_document
+            found = import_document(sample, 2027)
+            lines.append("ocr sample: %s, %d holidays" % (found.method, len(found.holidays)))
+            ok &= found.method == "ocr" and len(found.holidays) >= 15
     except Exception as e:
         ok = False
         lines.append("ERROR: %r" % e)
@@ -59,6 +73,6 @@ def selftest(out_path):
 
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
-        sys.exit(selftest(sys.argv[2]))
+        sys.exit(selftest(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None))
     from tempo.app import main
     main()

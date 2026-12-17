@@ -36,7 +36,9 @@ DEFAULT_PHASES = {
 }
 
 DEFAULT_LAYOUT = {"first_row": 4, "first_col": 5, "weeks": 4, "code_prefix": "WI"}
-DEFAULT_PATTERNS = {"file": "{n}.Import PM  file {phase} {mon}.xlsx", "folder": "{year}/{phase}", "zip": "{year}.zip"}
+DEFAULT_PATTERNS = {"file": "{n}.Import PM  file {phase} {mon}.xlsx", "folder": "{year}/{phase}", "zip": "{year}.zip",
+                    "year": "Import PM  file {phase} {year}.xlsx"}
+SPLITS = ("month", "year", "both")       # ไฟล์ Excel สำหรับนำเข้า CMMS: แยกรายเดือน / ไฟล์เดียวทั้งปี / ทั้งสองแบบ
 DEFAULT_HEADERS = ["Equipment No", "Policy No", "Plan Start", "Plan Finish"]
 
 MONTH_FILE = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "July", "Aug", "Sep", "Oct", "Nov", "Dec"]

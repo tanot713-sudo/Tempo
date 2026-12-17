@@ -52,7 +52,7 @@ GitHub → แท็บ **Actions** → รอบล่าสุด → **Artifa
 กด **แก้ไข** ข้างชื่อโครงการ (หรือ ＋ โครงการใหม่)
 - **แผนหลัก (Excel)** — โปรแกรมอ่านแถวงาน (WI01…) และรอบ W1/M1/M3/Y1 จากไฟล์นี้
 - **Phase** — วันประจำ, วันสำรองเมื่อตรงวันหยุด (พิมพ์ไทยหรืออังกฤษก็ได้), อุปกรณ์ `รหัส, แถวงาน` บรรทัดละรายการ
-- **ขั้นสูง** — รูปแบบชื่อไฟล์/โฟลเดอร์/zip (`{year} {phase} {n} {mon}`), หัวคอลัมน์, โครงแผนหลัก
+- **ขั้นสูง** — ไฟล์ Excel **รายเดือน / รายปี / ทั้งสองแบบ** (ไฟล์รายปีรูปแบบเดียวกับรายเดือนทุกอย่าง: Sheet1, 4 คอลัมน์, วันที่ mm-dd-yy นำเข้า CMMS ได้เหมือนกัน), รูปแบบชื่อไฟล์/โฟลเดอร์/zip (`{year} {phase} {n} {mon}`), หัวคอลัมน์, โครงแผนหลัก
 - เมนู ⋯ → ส่งออกเป็น `.json` ให้เพื่อนร่วมงานนำเข้าได้
 
 ### OCR
@@ -69,7 +69,7 @@ GitHub → แท็บ **Actions** → รอบล่าสุด → **Artifa
 
 ## Build
 - ทุก push → workflow `Build PMPlan.exe` (Windows): เทสต์ → เตรียม Tesseract ไทย → PyInstaller → self-test ตัว exe ทั้งแบบปกติและแบบพกพา → อัปโหลด artifact
-- ออกเวอร์ชัน: `git tag v1.2.0 && git push origin v1.2.0` → แนบ `PMPlan.exe` + `PMPlan-portable.zip` ที่หน้า Releases
+- ออกเวอร์ชัน: `git tag v1.3.0 && git push origin v1.3.0` → แนบ `PMPlan.exe` + `PMPlan-portable.zip` ที่หน้า Releases
 - build ในเครื่อง: `build_windows.bat` · รันโค้ดตรง: `run_dev.bat` · บรรทัดคำสั่ง: `python -m tempo.cli 2027 --pdf ประกาศ.pdf`
 - ไอคอน: แก้ `assets/icon.svg` / `assets/icons/*.svg` แล้ว `pip install cairosvg && python tools/make_icon.py`
 

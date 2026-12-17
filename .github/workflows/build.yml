@@ -37,19 +37,30 @@ jobs:
           New-Item -ItemType Directory -Force "$dst\tessdata" | Out-Null
           Copy-Item "$src\tesseract.exe" $dst
           Copy-Item "$src\*.dll" $dst
-          Copy-Item "$src\tessdata\eng.traineddata" "$dst\tessdata"
-          Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_best/raw/main/tha.traineddata" -OutFile "$dst\tessdata\tha.traineddata"
+          # โมเดลรุ่นเล็ก (tessdata_fast): อ่านประกาศตัวอย่างได้ครบเท่ารุ่นใหญ่ แต่เล็กกว่าราว 7 เท่า
+          foreach ($l in "tha", "eng") {
+            Invoke-WebRequest "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/$l.traineddata" -OutFile "$dst\tessdata\$l.traineddata"
+          }
+          pip install pefile
+          python tools/trim_tesseract.py $dst
           $env:TESSDATA_PREFIX = (Resolve-Path "$dst\tessdata").Path
           & "$dst\tesseract.exe" --list-langs
+          $mb = (Get-ChildItem $dst -Recurse | Measure-Object Length -Sum).Sum / 1MB
+          Write-Output ("::notice title=tesseract folder::{0:N1} MB" -f $mb)
 
       - name: Build exe
         run: pyinstaller --noconfirm --clean PMPlan.spec
 
+      - name: Size report
+        run: python tools/size_report.py build/PMPlan dist/PMPlan.exe
+
       - name: Self-test the built exe
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath "dist\PMPlan.exe" -ArgumentList "--selftest","selftest.txt" -Wait -PassThru
+          # ให้ไฟล์ประกาศตัวอย่าง (สแกน) ไปด้วย เพื่ออ่านจริงด้วย OCR ที่ตัดแต่งแล้ว
+          $p = Start-Process -FilePath "dist\PMPlan.exe" -ArgumentList "--selftest","selftest.txt","samples\sample_announcement_2570_scan.pdf" -Wait -PassThru
           Get-Content selftest.txt
+          Write-Output ("::notice title=selftest::" + ((Get-Content selftest.txt) -join " | "))
           if ($p.ExitCode -ne 0) { throw "selftest failed" }
 
       - name: Make portable folder (exe + PMPlanData)
