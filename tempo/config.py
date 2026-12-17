@@ -43,7 +43,7 @@ DEFAULT_HEADERS = ["Equipment No", "Policy No", "Plan Start", "Plan Finish"]
 
 MONTH_FILE = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "July", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MASTER_NAME = "PM_PLAN_DLT_MA_PHASE-I__12_Month_.xlsx"
-PHASE_MASTERS = {"PH2": "PM_PLAN_DLT_MA_PHASE-II_12_Month.xlsx"}     # แผนหลักเฉพาะ Phase ที่มากับโปรแกรม
+PHASE_MASTERS = {"PH1": MASTER_NAME, "PH2": "PM_PLAN_DLT_MA_PHASE-II_12_Month.xlsx"}     # แผนหลักของแต่ละ Phase ที่มากับโปรแกรม
 
 
 def resource_path(*parts):
