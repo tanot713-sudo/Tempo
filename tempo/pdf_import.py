@@ -172,9 +172,41 @@ def parse_announcement(text, default_year):
 
 
 # ------------------------------------------------------------------ OCR
+def _unpack_bundled(exe):
+    """exe รวม Tesseract ไว้เป็น tesseract.zip ไฟล์เดียว แตกไว้ในโฟลเดอร์ชั่วคราวครั้งแรกที่ใช้ แล้วใช้ซ้ำ
+    (ไม่ให้ PyInstaller ไล่ DLL ของ Tesseract ปนกับของ Python และไม่ต้องแตก 50 MB ทุกครั้งที่เปิดโปรแกรม)"""
+    import hashlib
+    import zipfile
+    src = resource_path("tesseract.zip")
+    if not src.exists():
+        return None
+    try:
+        with zipfile.ZipFile(src) as z:
+            key = hashlib.sha1("|".join("%s:%d" % (i.filename, i.CRC) for i in z.infolist()).encode()).hexdigest()[:12]
+            dest = Path(tempfile.gettempdir()) / ("PMPlan-ocr-" + key)
+            if not (dest / "ok").exists():
+                tmp = Path(tempfile.mkdtemp(prefix="PMPlan-ocr-", dir=dest.parent))
+                z.extractall(tmp)
+                if os.name != "nt":
+                    os.chmod(tmp / exe, 0o755)
+                (tmp / "ok").write_text("1")
+                shutil.rmtree(dest, ignore_errors=True)
+                try:
+                    tmp.rename(dest)
+                except OSError:              # อีกหน้าต่างแตกเสร็จก่อน ใช้ของเขา
+                    shutil.rmtree(tmp, ignore_errors=True)
+        return dest if (dest / exe).exists() else None
+    except Exception:
+        return None
+
+
 def find_tesseract():
     """คืน (path ของ tesseract, tessdata dir | None) หรือ (None, None)"""
     exe = "tesseract.exe" if os.name == "nt" else "tesseract"
+    unpacked = _unpack_bundled(exe)
+    if unpacked:
+        td = unpacked / "tessdata"
+        return str(unpacked / exe), (str(td) if td.exists() else None)
     bundled = resource_path("tesseract", exe)
     if bundled.exists():
         td = resource_path("tesseract", "tessdata")

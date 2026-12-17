@@ -118,3 +118,22 @@ def test_yearly_file_has_the_monthly_format(tmp_path, split):
             expect += _sheet(tmp_path / f)[1][1:]
         assert yrows[1:] == expect
         assert sum(len(_sheet(tmp_path / a)[1]) - 1 for a in names if "/PH" in a and a.endswith("2026.xlsx")) == res.total_rows
+
+
+def test_bundled_tesseract_zip_is_unpacked_once(tmp_path, monkeypatch):
+    import os
+    import zipfile
+    from tempo import pdf_import
+    exe = "tesseract.exe" if os.name == "nt" else "tesseract"
+    z = tmp_path / "tesseract.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr(exe, "x")
+        f.writestr("tessdata/tha.traineddata", "y")
+    monkeypatch.setattr(pdf_import, "resource_path", lambda *parts: tmp_path.joinpath(*parts))
+    monkeypatch.setattr(pdf_import.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    path, td = pdf_import.find_tesseract()
+    assert path and path.endswith(exe) and td.endswith("tessdata")
+    marker = os.path.join(os.path.dirname(path), "ok")
+    first = os.path.getmtime(marker)
+    assert pdf_import.find_tesseract()[0] == path and os.path.getmtime(marker) == first   # ใช้ของเดิม ไม่แตกซ้ำ
