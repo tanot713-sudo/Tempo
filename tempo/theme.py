@@ -13,22 +13,27 @@ from .config import resource_path
 #   CANVAS -> SURFACE -> INSET : พื้นหน้าต่าง -> การ์ด -> ช่องกรอก/พื้นรอง  (โหมดมืด การ์ดสว่างกว่าพื้นเสมอ)
 #   INK..INK4 : ตัวอักษร 4 ระดับ (INK4 ใช้กับของที่ปิดอยู่เท่านั้น)   ACCENT_INK : ตัวอักษรสีเน้นบนพื้นการ์ด/ACCENT_SOFT
 PALETTES = {
-    "light": dict(CANVAS="#F4F6F9", SURFACE="#FFFFFF", INSET="#EEF1F5", LINE="#E4E8EE", LINE_STRONG="#CFD6DF",
-                  INK="#0F1B2D", INK2="#445267", INK3="#6B788C", INK4="#A9B3C1",
-                  ACCENT="#0E7C86", ACCENT_H="#0B6A73", ACCENT_SOFT="#E1F0F2", ACCENT_INK="#0B6A73",
-                  GHOST_H="#E9EDF2", WARN="#8A5D0C", WARN_BG="#FFF3D6", DANGER="#B42318", HOLIDAY_BG="#FCE8E6",
-                  HOLIDAY_INK="#A3271C", MANUAL_BG="#D7EEF0"),
-    "dark": dict(CANVAS="#0F161E", SURFACE="#18222D", INSET="#212D39", LINE="#273443", LINE_STRONG="#3A4858",
-                 INK="#E7EDF3", INK2="#B8C3CF", INK3="#93A0AF", INK4="#5E6C7B",
-                 ACCENT="#0E7C86", ACCENT_H="#0C8F9A", ACCENT_SOFT="#123B40", ACCENT_INK="#6FD6DE",
-                 GHOST_H="#24313E", WARN="#F2C46B", WARN_BG="#3A2D10", DANGER="#F97066", HOLIDAY_BG="#3B1E1E",
-                 HOLIDAY_INK="#F3A59D", MANUAL_BG="#14424A"),
+    "light": dict(CANVAS="#F5F7FA", SURFACE="#FFFFFF", SURFACE2="#F8FAFC", INSET="#EDF0F4", LINE="#E4E8EE",
+                  LINE_STRONG="#D3DAE3", INK="#101828", INK2="#475467", INK3="#6B788C", INK4="#A9B3C1",
+                  ACCENT="#0E7C86", ACCENT_H="#0B6A73", ACCENT_SOFT="#E3F3F4", ACCENT_INK="#0B6A73",
+                  GHOST_H="#E9EDF2", WARN="#8A4B00", WARN_BG="#FFF4E0", WARN_HEAD="#FFE7BF", DANGER="#B42318",
+                  HOLIDAY_BG="#FCE8E6", HOLIDAY_INK="#A3271C", MANUAL_BG="#D7EEF0",
+                  EMPTY="#F2F4F7", EMPTY2="#EEF1F4", ZEBRA="#FBFCFD", TIP_BG="#101828",
+                  CHIP_W="#E3E8EE", CHIP_W_INK="#3D4A5C", CHIP_M="#0E7C86", CHIP_Q="#2F5FB3", CHIP_Y="#E07B00"),
+    "dark": dict(CANVAS="#0E1319", SURFACE="#151B23", SURFACE2="#1A212B", INSET="#202833", LINE="#26303C",
+                 LINE_STRONG="#334051", INK="#E7EBF0", INK2="#B0BAC7", INK3="#8592A3", INK4="#5E6C7B",
+                 ACCENT="#14868F", ACCENT_H="#1A9AA4", ACCENT_SOFT="#123238", ACCENT_INK="#5CCAD2",
+                 GHOST_H="#222B36", WARN="#F3C27A", WARN_BG="#2A2213", WARN_HEAD="#3A2C12", DANGER="#F97066",
+                 HOLIDAY_BG="#3B1E1E", HOLIDAY_INK="#F3A59D", MANUAL_BG="#14424A",
+                 EMPTY="#181F28", EMPTY2="#1A222C", ZEBRA="#171D26", TIP_BG="#2A3441",
+                 CHIP_W="#2A3441", CHIP_W_INK="#C3CCD8", CHIP_M="#1597A1", CHIP_Q="#4677D0", CHIP_Y="#E58A1A"),
 }
 ICON_TINTS = {"light": {"": "", "-a": "-a", "-w": "-w"}, "dark": {"": "-d", "-a": "-ad", "-w": "-w"}}
 MODE = "light"
-CANVAS = SURFACE = INSET = LINE = LINE_STRONG = INK = INK2 = INK3 = INK4 = None        # ตั้งโดย apply_mode
-ACCENT = ACCENT_H = ACCENT_SOFT = ACCENT_INK = GHOST_H = WARN = WARN_BG = DANGER = None
-HOLIDAY_BG = HOLIDAY_INK = MANUAL_BG = None
+CANVAS = SURFACE = SURFACE2 = INSET = LINE = LINE_STRONG = INK = INK2 = INK3 = INK4 = None   # ตั้งโดย apply_mode
+ACCENT = ACCENT_H = ACCENT_SOFT = ACCENT_INK = GHOST_H = WARN = WARN_BG = WARN_HEAD = DANGER = None
+HOLIDAY_BG = HOLIDAY_INK = MANUAL_BG = EMPTY = EMPTY2 = ZEBRA = TIP_BG = None
+CHIP_W = CHIP_W_INK = CHIP_M = CHIP_Q = CHIP_Y = None
 
 
 def apply_mode(mode):
@@ -40,7 +45,15 @@ def apply_mode(mode):
 
 apply_mode("light")
 
-R_SM, R_MD, R_LG = 6, 10, 14      # รัศมีมุม: ปุ่ม/ช่อง, การ์ด, หน้าต่างย่อย
+# ชุดเดียวทั้งแอป: มุม 6 = ชิป/ปุ่มในราง, 8 = ปุ่ม/ช่องกรอก, 12 = การ์ด/หน้าต่างเด้ง  ปุ่มหลักสูง 36
+R_SM, R_MD, R_LG = 6, 8, 12
+H = 36
+
+
+def chip_colors(label):
+    """พื้น/ตัวอักษรของชิปในตารางแผน PM"""
+    return {"W": (CHIP_W, CHIP_W_INK), "M": (CHIP_M, "#FFFFFF"), "M3": (CHIP_Q, "#FFFFFF"),
+            "Y": (CHIP_Y, "#FFFFFF")}.get(label, (EMPTY, INK3))
 
 _ICONS = {}
 
@@ -83,20 +96,28 @@ def ghost_button(parent, text, command, font, width=0, img=None, **kw):
                          corner_radius=R_SM, fg_color="transparent", hover_color=GHOST_H, text_color=INK2, **kw)
 
 
-def solid_button(parent, text, command, font, width=0, height=32, img=None, **kw):
+def solid_button(parent, text, command, font, width=0, height=H, img=None, **kw):
     return ctk.CTkButton(parent, text=text, command=command, font=font, width=width, height=height,
                          image=icon(img, "-w") if img else None, compound="left",
-                         corner_radius=R_SM, fg_color=ACCENT, hover_color=ACCENT_H, text_color="white", **kw)
+                         corner_radius=R_MD, fg_color=ACCENT, hover_color=ACCENT_H, text_color="white", **kw)
 
 
 def soft_button(parent, text, command, font, width=0, img=None, **kw):
     return ctk.CTkButton(parent, text=text, command=command, font=font, width=width, height=32,
                          image=icon(img, "-a") if img else None, compound="left",
-                         corner_radius=R_SM, fg_color=INSET, hover_color=LINE, text_color=INK, **kw)
+                         corner_radius=R_MD, fg_color=INSET, hover_color=LINE, text_color=INK, **kw)
+
+
+def outline_button(parent, text, command, font, width=0, height=H, img=None, **kw):
+    """ปุ่มรอง: พื้นการ์ด ขอบบาง สูงเท่าปุ่มหลัก"""
+    return ctk.CTkButton(parent, text=text, command=command, font=font, width=width, height=height,
+                         image=icon(img) if img else None, compound="left", corner_radius=R_MD, fg_color=SURFACE,
+                         hover_color=SURFACE2 if MODE == "light" else GHOST_H, border_width=1, border_color=LINE_STRONG,
+                         text_color=INK, **kw)
 
 
 def card(parent, **kw):
-    return ctk.CTkFrame(parent, fg_color=SURFACE, corner_radius=R_MD, border_width=1, border_color=LINE, **kw)
+    return ctk.CTkFrame(parent, fg_color=SURFACE, corner_radius=R_LG, border_width=1, border_color=LINE, **kw)
 
 
 class Tooltip:
@@ -119,7 +140,8 @@ class Tooltip:
             return
         self.tip = tk.Toplevel(self.w)
         self.tip.wm_overrideredirect(True)
-        tk.Label(self.tip, text=text, bg=PALETTES["light"]["INK"], fg="white", font=self.font, padx=8, pady=3).pack()
+        tk.Label(self.tip, text=text, bg=TIP_BG, fg="white", font=self.font, padx=9, pady=5, justify="left",
+                 wraplength=320).pack()
         self.tip.update_idletasks()
         x = self.w.winfo_rootx() + self.w.winfo_width() // 2 - self.tip.winfo_width() // 2
         self.tip.wm_geometry("+%d+%d" % (max(0, x), self.w.winfo_rooty() + self.w.winfo_height() + 6))

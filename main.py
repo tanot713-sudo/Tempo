@@ -37,19 +37,20 @@ def selftest(out_path, sample=None):
         from tempo.config import portable_dir, settings_dir
         for k in ("th", "en"):
             i18n.set_lang(k)
-            ok &= bool(i18n.t("generate", year=2027)) and "{" not in i18n.t("generate", year=2027)
+            ok &= bool(i18n.t("generate_tip", year=2027)) and "{" not in i18n.t("generate_tip", year=2027)
         icons = len(list(__import__("tempo.config", fromlist=["x"]).resource_path("assets", "icons").glob("*.png")))
         lines.append("i18n: ok  icons: %d" % icons)
         ok &= icons >= 30
         lines.append("data dir: %s  portable=%s" % (settings_dir(), bool(portable_dir())))
-        from tempo import report
+        from tempo import plan_export
         from tempo.projects import set_override
         import datetime as _dt
         proj = default_project()
         set_override(proj, 2027, "PH1", _dt.date(2027, 6, 9), _dt.date(2027, 6, 11))
         with tempfile.TemporaryDirectory() as td:
-            xl, page = report.write(proj, 2027, {d: n for d, n in hol}, td)
-            lines.append("summary: xlsx=%s html=%s" % (xl.exists(), page.exists()))
+            xl = plan_export.write_xlsx(proj, 2027, {d: n for d, n in hol}, td)
+            pdf, page = plan_export.write_pdf(proj, 2027, {d: n for d, n in hol}, td)
+            lines.append("plan export: xlsx=%s pdf=%s browser=%s" % (xl.exists(), bool(pdf), plan_export.find_browser()))
             ok &= xl.exists() and page.exists()
         import tkinter as tk
         from tkinterdnd2 import TkinterDnD               # ลากไฟล์มาวาง: ต้องโหลด tkdnd ของระบบนี้ได้

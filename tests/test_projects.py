@@ -77,3 +77,17 @@ def test_preview_matches_generated_dates():
     pv = planner.preview(2027, p["phases"], closed)
     assert [s[:3] for s in pv["PH1"][7] if s[2] == "shift"] == [(D(2027, 7, 28), D(2027, 7, 27), "shift")]
     assert any(s[2] == "skip" for s in pv["PH1"][4])
+
+
+def test_old_saved_project_moves_to_phase_ii_master(tmp_path):
+    old = projects.default_project()
+    old.pop("rev")
+    for eq in old["phases"]["PH2"]["equipment"]:
+        if eq[0].startswith("STRETCH"):
+            eq[1] = "WI02"                                  # ค่าที่รุ่นก่อนบันทึกไว้
+    import json
+    (tmp_path / "projects.json").write_text(json.dumps({"active": "plate", "projects": [old]}), encoding="utf-8")
+    p = projects.Store(tmp_path / "projects.json").get()
+    assert [w for e, w in p["phases"]["PH2"]["equipment"] if e.startswith("STRETCH")] == ["WI08", "WI08"]
+    assert projects.master_for(p, "PH2").endswith("PHASE-II_12_Month.xlsx")
+    assert projects.master_for(p, "PH1").endswith("PHASE-I__12_Month_.xlsx")

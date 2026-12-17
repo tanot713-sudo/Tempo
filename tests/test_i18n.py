@@ -26,12 +26,12 @@ def test_english_has_no_thai():
 def test_t_formats_and_keeps_literal_patterns():
     i18n.set_lang("en")
     try:
-        assert i18n.t("generate", year=2027) == "Create 2027 files"
+        assert i18n.t("year_whole", y=2027) == "All of 2027" and i18n.month_name(5) == "May"
         assert "{year}" in i18n.t("v_patterns")          # ตัวอย่างรูปแบบในข้อความต้องไม่หาย
         assert i18n.weekday(2) == "Wednesday" and i18n.month_short(7) == "Jul"
     finally:
         i18n.set_lang("th")
-    assert i18n.t("generate", year=2027) == "สร้างไฟล์ปี 2027"
+    assert i18n.t("year_whole", y=2027) == "ทั้งปี 2027"
     assert i18n.t("no_such_key") == "no_such_key"
 
 

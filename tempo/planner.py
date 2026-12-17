@@ -32,6 +32,8 @@ class Options:
     overrides: dict = None          # {phase: {"YYYY-MM-DD" วันเดิม: "YYYY-MM-DD" วันใหม่ | "skip"}}
     split: str = "month"            # month | year | both
     year_pattern: str = DEFAULT_PATTERNS["year"]
+    masters: dict = None            # {phase: แผนหลักของ Phase นั้น} (ไม่มี = master_path)
+    notes: dict = None              # {phase: {"YYYY-MM-DD" วันเดิม: หมายเหตุของการย้าย/ข้ามเอง}}
 
 
 @dataclass
@@ -95,19 +97,21 @@ def valid_target(d, month, closed):
     return d.month == month and d.weekday() < 5 and d not in closed
 
 
-def month_slots(year, month, weekday, fallback, closed, skipw, overrides=None):
+def month_slots(year, month, weekday, fallback, closed, skipw, overrides=None, notes=None):
     """ทุกวันประจำสัปดาห์ของเดือน -> [(วันเดิม, วันใหม่|None, kind, เหตุผล)]
     kind: ok | shift | skip | manual (ผู้ใช้ย้ายเอง) | mskip (ผู้ใช้ข้ามเอง)
     overrides: {"YYYY-MM-DD": "YYYY-MM-DD" | "skip"} ของ Phase นี้ — ค่าที่ใช้ไม่ได้แล้ว (เช่นวันใหม่กลายเป็นวันหยุด) ถูกข้ามไป"""
     out = _auto_slots(year, month, weekday, fallback, closed, skipw)
     if not overrides:
         return out
+    notes = notes or {}
     taken = {new for _, new, _, _ in out if new}
     res = []
     for old, new, kind, why in out:
         ov = overrides.get(old.isoformat())
+        note = notes.get(old.isoformat())
         if ov == "skip":
-            res.append((old, None, "mskip", MANUAL_SKIP))
+            res.append((old, None, "mskip", note or MANUAL_SKIP))
             taken.discard(new)
             continue
         if ov:
@@ -118,7 +122,7 @@ def month_slots(year, month, weekday, fallback, closed, skipw, overrides=None):
             if target and target != new and valid_target(target, month, closed) and target not in taken:
                 taken.discard(new)
                 taken.add(target)
-                res.append((old, target, "manual", MANUAL_MOVE))
+                res.append((old, target, "manual", note or MANUAL_MOVE))
                 continue
         res.append((old, new, kind, why))
     return res
@@ -149,10 +153,10 @@ def _auto_slots(year, month, weekday, fallback, closed, skipw):
     return out
 
 
-def month_dates(year, month, weekday, fallback, closed, skipw, log, phase, overrides=None):
+def month_dates(year, month, weekday, fallback, closed, skipw, log, phase, overrides=None, notes=None):
     """วันประจำสัปดาห์ของเดือนนั้น หลังเลี่ยงวันหยุด/ข้ามสัปดาห์/ที่ผู้ใช้ย้ายเอง"""
     out = []
-    for old, new, kind, why in month_slots(year, month, weekday, fallback, closed, skipw, overrides):
+    for old, new, kind, why in month_slots(year, month, weekday, fallback, closed, skipw, overrides, notes):
         if kind == "ok":
             out.append(new)
         elif kind in ("shift", "manual"):
@@ -165,11 +169,11 @@ def month_dates(year, month, weekday, fallback, closed, skipw, log, phase, overr
     return sorted(out)
 
 
-def preview(year, phases, closed, skip_songkran=True, skip_year_end=True, overrides=None):
+def preview(year, phases, closed, skip_songkran=True, skip_year_end=True, overrides=None, notes=None):
     """พรีวิวทั้งปีโดยไม่เขียนไฟล์: {phase: {เดือน: [slots]}}"""
     skipw = skip_weeks(year, skip_songkran, skip_year_end)
-    ov = overrides or {}
-    return {ph: {m: month_slots(year, m, cfg["weekday"], cfg["fallback"], closed, skipw, ov.get(ph)) for m in range(1, 13)}
+    ov, nt = overrides or {}, notes or {}
+    return {ph: {m: month_slots(year, m, cfg["weekday"], cfg["fallback"], closed, skipw, ov.get(ph), nt.get(ph)) for m in range(1, 13)}
             for ph, cfg in phases.items()}
 
 
@@ -251,7 +255,13 @@ def write_check_xlsx(path, res, closed, sources):
 def generate(opts, closed, sources=None, progress=None):
     """closed: {date: ชื่อวันหยุด} (เฉพาะรายการที่เปิดใช้)  progress(i, total, msg)"""
     year = opts.year
-    rules = read_master(opts.master_path, opts.layout)
+    cache = {}
+
+    def rules_for(ph):
+        path = str((opts.masters or {}).get(ph) or opts.master_path)
+        if path not in cache:
+            cache[path] = read_master(path, opts.layout)
+        return cache[path]
     skipw = skip_weeks(year, opts.skip_songkran, opts.skip_year_end)
     out_dir = Path(opts.out_dir)
     res = Result(out_dir=out_dir)
@@ -261,8 +271,10 @@ def generate(opts, closed, sources=None, progress=None):
         folder = opts.folder_pattern.format(year=year, phase=ph)
         (out_dir / folder).mkdir(parents=True, exist_ok=True)
         year_rows = []
+        rules = rules_for(ph)
         for m in range(1, 13):
-            dates = month_dates(year, m, cfg["weekday"], cfg["fallback"], closed, skipw, res.log, ph, (opts.overrides or {}).get(ph))
+            dates = month_dates(year, m, cfg["weekday"], cfg["fallback"], closed, skipw, res.log, ph,
+                                (opts.overrides or {}).get(ph), (opts.notes or {}).get(ph))
             rows = []
             for eq, wi in cfg["equipment"]:
                 if wi.upper() not in rules:

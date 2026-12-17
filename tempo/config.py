@@ -27,10 +27,10 @@ DEFAULT_PHASES = {
         "fallback": [FRI, TUE, MON],
         "equipment": [
             ["AEP-CAR2", "WI01"], ["HOTS-CAR2", "WI02"], ["OCR-CAR2", "WI03"], ["PACK-CAR2", "WI04"],
-            ["STRETCH-CAR2", "WI02"],            # STRETCH ใช้กติกาเดียวกับ HOTS (W1, M3, Y1)
+            ["STRETCH-CAR2", "WI08"],            # แผนหลัก Phase II มีแถว WI08 Stretching machine
             ["AIRC2", "WI05"], ["SMDB2", "WI07"], ["UPS2", "WI06"],
             ["AEP-MOTO2", "WI01"], ["HOTS-MOTO2", "WI02"], ["OCR-MOTO2", "WI03"], ["PACK-MOTO2", "WI04"],
-            ["STRETCH-MOTO2", "WI02"],
+            ["STRETCH-MOTO2", "WI08"],
         ],
     },
 }
@@ -43,6 +43,7 @@ DEFAULT_HEADERS = ["Equipment No", "Policy No", "Plan Start", "Plan Finish"]
 
 MONTH_FILE = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "July", "Aug", "Sep", "Oct", "Nov", "Dec"]
 MASTER_NAME = "PM_PLAN_DLT_MA_PHASE-I__12_Month_.xlsx"
+PHASE_MASTERS = {"PH2": "PM_PLAN_DLT_MA_PHASE-II_12_Month.xlsx"}     # แผนหลักเฉพาะ Phase ที่มากับโปรแกรม
 
 
 def resource_path(*parts):
@@ -99,8 +100,9 @@ def settings_dir():
     return d
 
 
-def default_master():
-    return resource_path("assets", MASTER_NAME)
+def default_master(phase=None):
+    """แผนหลักที่มากับโปรแกรม (ของ Phase นั้น ถ้ามีไฟล์เฉพาะ)"""
+    return resource_path("assets", PHASE_MASTERS.get(phase, MASTER_NAME))
 
 
 def load_settings():

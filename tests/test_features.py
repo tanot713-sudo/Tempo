@@ -2,8 +2,7 @@ import datetime as dt
 import json
 import pytest
 
-from tempo import planner, projects, report
-from tempo.calendar_view import move_targets
+from tempo import plan_export, planner, projects
 from tempo.projects import default_project, options_for, record_generation, set_override, staleness
 
 D = dt.date
@@ -50,18 +49,12 @@ def test_generate_uses_overrides(tmp_path):
     assert "11/06" in [s for s in res.summary if s[0] == "PH1" and s[1] == 6][0][3]
 
 
-def test_move_targets_same_week_free_days():
-    closed = {D(2026, 6, 3): "x"}
-    got = move_targets(D(2026, 6, 3), D(2026, 6, 2), 6, closed, taken=set())
-    assert got == [D(2026, 6, 1), D(2026, 6, 4), D(2026, 6, 5)]           # ไม่รวมวันหยุดและวันปัจจุบัน
-    assert D(2026, 6, 4) not in move_targets(D(2026, 6, 3), D(2026, 6, 2), 6, closed, taken={D(2026, 6, 4)})
-
-
 def test_history_and_staleness(tmp_path):
     master = tmp_path / "m.xlsx"
     master.write_bytes((projects.default_master()).read_bytes())
     p = default_project()
     p.update(master=str(master), bundled_master=False)
+    projects.set_phase_master(p, "PH2", projects.default_master("PH2"))
     res = planner.generate(options_for(p, 2026, tmp_path / "out"), HOL)
     record_generation(p, 2026, res, HOL)
     assert staleness(p, 2026, HOL)[1] is None
@@ -79,12 +72,28 @@ def test_export_drops_history(tmp_path):
     assert "history" not in json.loads((tmp_path / "x.json").read_text(encoding="utf-8"))
 
 
-def test_summary_report(tmp_path):
+def test_plan_export_xlsx_and_html(tmp_path):
+    import openpyxl
     p = default_project()
     set_override(p, 2026, "PH2", D(2026, 6, 11), D(2026, 6, 12))
-    xlsx, page = report.write(p, 2026, HOL, tmp_path)
+    path = plan_export.write_xlsx(p, 2026, HOL, tmp_path)
+    wb = openpyxl.load_workbook(path)
+    assert wb.sheetnames == ["PH1", "PH2"]
+    ws = wb["PH2"]
+    heads = [ws.cell(5, c).value for c in range(4, ws.max_column + 1)]
+    assert "12\nW2 ศ." in heads                                         # วันที่ย้ายเองแสดงวันใหม่
+    assert ws.cell(5, 4 + heads.index("12\nW2 ศ.")).fill.fgColor.rgb.endswith("E3F3F4")
+    page = plan_export.write_html(p, 2026, HOL, tmp_path, month=6)
     html = page.read_text(encoding="utf-8")
-    assert xlsx.exists() and "class=\"d manual\"" in html and "class=\"d shift\"" in html and "วันเฉลิมฯ" in html
+    assert "th class='n manual'" in html and "th class='n shift'" in html and "มิถุนายน" in html
+    assert "กรกฎาคม" not in html                                           # ส่งออกเฉพาะเดือนที่เลือก
+
+
+def test_plan_pdf_with_headless_browser(tmp_path):
+    if not plan_export.find_browser():
+        pytest.skip("no Chrome/Edge")
+    pdf, page = plan_export.write_pdf(default_project(), 2026, HOL, tmp_path)
+    assert pdf and pdf.read_bytes()[:5] == b"%PDF-" and page.exists()
 
 
 def _sheet(path):
@@ -137,3 +146,28 @@ def test_bundled_tesseract_zip_is_unpacked_once(tmp_path, monkeypatch):
     marker = os.path.join(os.path.dirname(path), "ok")
     first = os.path.getmtime(marker)
     assert pdf_import.find_tesseract()[0] == path and os.path.getmtime(marker) == first   # ใช้ของเดิม ไม่แตกซ้ำ
+
+
+def test_plan_model_matches_generated_files(tmp_path):
+    import collections
+    from tempo import plan_model
+    p = default_project()
+    set_override(p, 2026, "PH2", D(2026, 5, 21), D(2026, 5, 22))
+    projects.set_note(p, 2026, "PH2", D(2026, 5, 21), "ไลน์ผลิตไม่หยุด")
+    plan = plan_model.build(p, 2026, HOL, "PH2")
+    assert not plan.error and [r.code for r in plan.rows] == ["WI01", "WI02", "WI03", "WI04", "WI05", "WI06", "WI07", "WI08"]
+    res = planner.generate(options_for(p, 2026, tmp_path), HOL)
+    per_day = collections.Counter()
+    for path, arc in res.files:
+        if "/PH2/" in "/" + arc:
+            for r in _sheet(path)[1][1:]:
+                per_day[r[2].date()] += 1
+    for c, n in zip(plan.cols, plan.totals):
+        assert (n is None) == c.skipped
+        if n is not None:
+            assert per_day[c.new] == n, c
+    moved = next(c for c in plan.cols if c.old == D(2026, 5, 21))
+    assert moved.kind == "manual" and moved.new == D(2026, 5, 22) and moved.why == "ไลน์ผลิตไม่หยุด"
+    assert any(why == "ไลน์ผลิตไม่หยุด" for *_, why in res.log)
+    set_override(p, 2026, "PH2", D(2026, 5, 21), None)           # คืนค่า = ลบหมายเหตุด้วย
+    assert not projects.notes_for(p, 2026)

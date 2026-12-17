@@ -54,8 +54,11 @@ def test_policy_levels_follow_master():
     assert (4, D(2026, 7, 15)) in jul and not any(p == 3 for p, _ in jul)
     airc = rows_of(res, "PH1", 1, "AIRC1")             # อุปกรณ์สนับสนุน: เดือนละครั้งสัปดาห์ที่ 2
     assert airc == [(1, D(2026, 1, 14))]
-    hots = rows_of(res, "PH2", 6, "HOTS-CAR2")         # HOTS มิ.ย.: policy 2 (M3) และ 3 (Y1)
-    assert {p for p, _ in hots} == {1, 2, 3}
+    hots = rows_of(res, "PH2", 6, "HOTS-CAR2")         # PH2 ใช้แผนหลัก Phase II: HOTS มิ.ย. = M3, Y1 อยู่ ส.ค.
+    assert {p for p, _ in hots} == {1, 2}
+    assert {p for p, _ in rows_of(res, "PH2", 8, "HOTS-CAR2")} == {1, 3}
+    stretch = rows_of(res, "PH2", 9, "STRETCH-CAR2")   # STRETCH ใช้แถว WI08 ของ Phase II: Y1 ก.ย. (เดือนไตรมาส จึงมี M3 ด้วย)
+    assert {p for p, _ in stretch} == {1, 2, 3}
 
 
 def test_year_2027_runs_clean():

@@ -1,5 +1,6 @@
 """หน้าต่างแก้ไขโครงการ (ชื่อ, แผนหลัก, Phase/วันประจำ/อุปกรณ์, รูปแบบชื่อไฟล์)"""
 import copy
+from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -236,9 +237,13 @@ class ProjectEditor(ctk.CTkToplevel):
         try:
             rules = planner.read_master(path, self._layout())
             self.master_rows = [(c, r["title"], r["tokens"]) for c, r in rules.items()]
-            self.master_info.configure(
-                text=t("e_master_rows", n=len(rules), rows="   ".join("%s %s" % (c, "/".join(tk_)) for c, _, tk_ in self.master_rows)),
-                text_color=T.ACCENT_INK)
+            text = t("e_master_rows", n=len(rules), rows="   ".join("%s %s" % (c, "/".join(tk_)) for c, _, tk_ in self.master_rows))
+            if path == projects.master_of(self.p):        # Phase ที่มีแผนหลักของตัวเอง (เปลี่ยนได้ที่หน้าแผนงาน PM)
+                own = [(ph, projects.master_for(self.p, ph)) for ph in self.p.get("phases", {})]
+                own = ["%s: %s" % (ph, Path(m).name) for ph, m in own if m and m != path]
+                if own:
+                    text += "\n" + t("e_phase_master", list=", ".join(own))
+            self.master_info.configure(text=text, text_color=T.ACCENT_INK)
         except Exception as e:
             self.master_info.configure(text=t("e_master_fail", e=e), text_color=T.DANGER)
 
@@ -284,7 +289,8 @@ class ProjectEditor(ctk.CTkToplevel):
         p = copy.deepcopy(self.p)
         p["name"] = self.name_var.get().strip()
         mp = self.master_var.get().strip()
-        if mp and mp != projects.master_of(self.p):
+        new_master = bool(mp and mp != projects.master_of(self.p))
+        if new_master:                      # เลือกแผนหลักใหม่ = ใช้กับทุก Phase
             p["master"], p["bundled_master"] = mp, False
         phases = {}
         try:
@@ -292,6 +298,9 @@ class ProjectEditor(ctk.CTkToplevel):
                 wd = wd5().index(w["wd"].get())
                 fb = [d for d in parse_days(w["fb"].get()) if d != wd]
                 phases[ph] = {"weekday": wd, "fallback": fb, "equipment": parse_equipment(w["box"].get("1.0", "end"))}
+                keep = (self.p.get("phases", {}).get(ph) or {}).get("master")
+                if keep and not new_master:
+                    phases[ph]["master"] = keep
         except ValueError as e:
             messagebox.showwarning(APP_NAME, t("e_phase_err", ph=ph, e=e), parent=self)
             self.tabs.set(ph)
