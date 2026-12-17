@@ -40,6 +40,11 @@ a = Analysis(["main.py"], pathex=["."], binaries=binaries, datas=datas, hiddenim
                        # ส่วนของ Pillow ที่ไม่ได้ใช้ (รูป AVIF/WebP, โปรไฟล์สี)
                        "PIL._avif", "PIL.AvifImagePlugin", "PIL._webp", "PIL.WebPImagePlugin",
                        "PIL._imagingcms", "PIL.ImageCms", "PIL._imagingmath", "PIL.ImageMath"], noarchive=False)
+# PyInstaller ไล่ dependency ของ DLL ใน vendor/tesseract แล้วก๊อปซ้ำไปไว้ที่ชั้นบนสุดอีกชุด
+# tesseract.exe หา DLL ในโฟลเดอร์ของตัวเองอยู่แล้ว จึงตัดชุดซ้ำออก (ราว 35 MB)
+_tess = os.path.abspath(os.path.join("vendor", "tesseract")).lower()
+a.binaries = [b for b in a.binaries
+              if not (os.path.abspath(b[1]).lower().startswith(_tess) and not b[0].replace("\\", "/").startswith("tesseract/"))]
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="PMPlan", debug=False, strip=False, upx=False,
           console=False, icon="assets/icon.ico", runtime_tmpdir=None, version="version_info.txt")
