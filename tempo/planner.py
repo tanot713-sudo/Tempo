@@ -11,6 +11,7 @@ from .config import DEFAULT_HEADERS, DEFAULT_LAYOUT, DEFAULT_PATTERNS, MONTH_FIL
 from .thai_dates import THAI_WEEKDAYS
 from .i18n import t
 
+MANUAL_MOVE, MANUAL_SKIP = "ย้ายเอง", "ข้ามเอง"     # เหตุผลในไฟล์ตรวจสอบ (เนื้อหาไฟล์เป็นไทยเสมอ)
 
 
 @dataclass
@@ -28,6 +29,7 @@ class Options:
     zip_pattern: str = DEFAULT_PATTERNS["zip"]
     headers: list = None
     project_name: str = ""
+    overrides: dict = None          # {phase: {"YYYY-MM-DD" วันเดิม: "YYYY-MM-DD" วันใหม่ | "skip"}}
 
 
 @dataclass
@@ -87,8 +89,40 @@ def skip_weeks(year, skip_songkran, skip_year_end):
     return weeks
 
 
-def month_slots(year, month, weekday, fallback, closed, skipw):
-    """ทุกวันประจำสัปดาห์ของเดือน -> [(วันเดิม, วันใหม่|None, kind, เหตุผล)]  kind: ok | shift | skip"""
+def valid_target(d, month, closed):
+    return d.month == month and d.weekday() < 5 and d not in closed
+
+
+def month_slots(year, month, weekday, fallback, closed, skipw, overrides=None):
+    """ทุกวันประจำสัปดาห์ของเดือน -> [(วันเดิม, วันใหม่|None, kind, เหตุผล)]
+    kind: ok | shift | skip | manual (ผู้ใช้ย้ายเอง) | mskip (ผู้ใช้ข้ามเอง)
+    overrides: {"YYYY-MM-DD": "YYYY-MM-DD" | "skip"} ของ Phase นี้ — ค่าที่ใช้ไม่ได้แล้ว (เช่นวันใหม่กลายเป็นวันหยุด) ถูกข้ามไป"""
+    out = _auto_slots(year, month, weekday, fallback, closed, skipw)
+    if not overrides:
+        return out
+    taken = {new for _, new, _, _ in out if new}
+    res = []
+    for old, new, kind, why in out:
+        ov = overrides.get(old.isoformat())
+        if ov == "skip":
+            res.append((old, None, "mskip", MANUAL_SKIP))
+            taken.discard(new)
+            continue
+        if ov:
+            try:
+                target = dt.date.fromisoformat(ov)
+            except ValueError:
+                target = None
+            if target and target != new and valid_target(target, month, closed) and target not in taken:
+                taken.discard(new)
+                taken.add(target)
+                res.append((old, target, "manual", MANUAL_MOVE))
+                continue
+        res.append((old, new, kind, why))
+    return res
+
+
+def _auto_slots(year, month, weekday, fallback, closed, skipw):
     d = dt.date(year, month, 1)
     out = []
     while d.month == month:
@@ -113,24 +147,27 @@ def month_slots(year, month, weekday, fallback, closed, skipw):
     return out
 
 
-def month_dates(year, month, weekday, fallback, closed, skipw, log, phase):
-    """วันประจำสัปดาห์ของเดือนนั้น หลังเลี่ยงวันหยุด/ข้ามสัปดาห์"""
+def month_dates(year, month, weekday, fallback, closed, skipw, log, phase, overrides=None):
+    """วันประจำสัปดาห์ของเดือนนั้น หลังเลี่ยงวันหยุด/ข้ามสัปดาห์/ที่ผู้ใช้ย้ายเอง"""
     out = []
-    for old, new, kind, why in month_slots(year, month, weekday, fallback, closed, skipw):
+    for old, new, kind, why in month_slots(year, month, weekday, fallback, closed, skipw, overrides):
         if kind == "ok":
             out.append(new)
-        elif kind == "shift":
+        elif kind in ("shift", "manual"):
             out.append(new)
-            log.append((phase, old, new, "เลื่อน", why))
+            log.append((phase, old, new, "เลื่อน" if kind == "shift" else MANUAL_MOVE, why))
+        elif kind == "mskip":
+            log.append((phase, old, None, MANUAL_SKIP, why))
         else:
             log.append((phase, old, None, "ข้าม" if why in ("สัปดาห์สงกรานต์", "สัปดาห์สิ้นปี") else "ข้าม (ไม่มีวันว่างในสัปดาห์)", why))
     return sorted(out)
 
 
-def preview(year, phases, closed, skip_songkran=True, skip_year_end=True):
+def preview(year, phases, closed, skip_songkran=True, skip_year_end=True, overrides=None):
     """พรีวิวทั้งปีโดยไม่เขียนไฟล์: {phase: {เดือน: [slots]}}"""
     skipw = skip_weeks(year, skip_songkran, skip_year_end)
-    return {ph: {m: month_slots(year, m, cfg["weekday"], cfg["fallback"], closed, skipw) for m in range(1, 13)}
+    ov = overrides or {}
+    return {ph: {m: month_slots(year, m, cfg["weekday"], cfg["fallback"], closed, skipw, ov.get(ph)) for m in range(1, 13)}
             for ph, cfg in phases.items()}
 
 
@@ -157,9 +194,9 @@ def events_for(rule, month, dates, warn, label):
         else:
             warn.append(t("p_token", label=label, m=month, slot=slot, txt=txt))
             lv = []
-        for t in lv:
-            if t in pol:
-                out.append((pol[t], d))
+        for lvl in lv:
+            if lvl in pol:
+                out.append((pol[lvl], d))
     return sorted(set(out))
 
 
@@ -222,7 +259,7 @@ def generate(opts, closed, sources=None, progress=None):
         folder = opts.folder_pattern.format(year=year, phase=ph)
         (out_dir / folder).mkdir(parents=True, exist_ok=True)
         for m in range(1, 13):
-            dates = month_dates(year, m, cfg["weekday"], cfg["fallback"], closed, skipw, res.log, ph)
+            dates = month_dates(year, m, cfg["weekday"], cfg["fallback"], closed, skipw, res.log, ph, (opts.overrides or {}).get(ph))
             rows = []
             for eq, wi in cfg["equipment"]:
                 if wi.upper() not in rules:

@@ -212,7 +212,7 @@ class ProjectEditor(ctk.CTkToplevel):
             self.master_rows = [(c, r["title"], r["tokens"]) for c, r in rules.items()]
             self.master_info.configure(
                 text=t("e_master_rows", n=len(rules), rows="   ".join("%s %s" % (c, "/".join(tk_)) for c, _, tk_ in self.master_rows)),
-                text_color=T.ACCENT_H)
+                text_color=T.ACCENT_INK)
         except Exception as e:
             self.master_info.configure(text=t("e_master_fail", e=e), text_color=T.DANGER)
 

@@ -1,4 +1,5 @@
-"""หน้าต่างหลักของ PM Plan: แถบโครงการ (ซ้าย) + วันหยุด + ภาพรวมทั้งปี (ขวา) ในหน้าเดียว"""
+"""หน้าต่างหลักของ PM Plan: แถบโครงการ (ซ้าย) + วันหยุด + ภาพรวม/ปฏิทิน (ขวา) ในหน้าเดียว"""
+import copy
 import datetime as dt
 import difflib
 import os
@@ -7,20 +8,29 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from dataclasses import dataclass
+import webbrowser
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
 from PIL import Image
 
-from . import APP_NAME, __version__, holidays_store, i18n, planner, projects, theme as T
+from . import APP_NAME, __version__, holidays_store, i18n, planner, projects, report, theme as T
+from .calendar_view import MonthCalendar, day_label, move_targets
 from .config import default_out_root, load_settings, portable_dir, resource_path, save_settings
 from .editor import ProjectEditor
 from .holidays_src import display_name, library_available, library_holidays
 from .i18n import t
-from .pdf_import import OcrUnavailable, import_document
+from .pdf_import import IMAGE_EXT, OcrUnavailable, import_document
 from .thai_dates import be_to_ce, parse_ddmmyyyy
+
+try:                                    # ลากไฟล์มาวาง (ไม่มีไลบรารี = ใช้ปุ่มแนบอย่างเดียว)
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    _DnDBase = TkinterDnD.DnDWrapper
+except Exception:                       # pragma: no cover
+    TkinterDnD, DND_FILES = None, None
+    _DnDBase = object
 
 
 @dataclass
@@ -34,6 +44,8 @@ class HolidayRow:
 
 SRC_KEY = {"ไลบรารี": "src_lib", "PDF": "src_pdf", "PDF + ไลบรารี": "src_both", "กำหนดเอง": "src_own"}
 LANG_LABEL = {"th": "ไทย", "en": "EN"}
+DOC_EXT = {".pdf"} | IMAGE_EXT
+UNDO_MS = 8000
 
 
 def open_path(path):
@@ -49,24 +61,41 @@ def open_path(path):
         messagebox.showerror(APP_NAME, t("open_fail", e=e))
 
 
-class App(ctk.CTk):
+def fmt_when(iso):
+    try:
+        d = dt.datetime.fromisoformat(iso)
+    except Exception:
+        return iso
+    return "%d %s %s" % (d.day, i18n.month_short(d.month), d.strftime("%H:%M"))
+
+
+class App(ctk.CTk, _DnDBase):
     def __init__(self):
-        ctk.set_appearance_mode("light")
+        self.settings = load_settings()
+        T.apply_mode(self.settings.get("mode", "light"))
         ctk.set_default_color_theme("blue")
         super().__init__(fg_color=T.CANVAS)
+        self.dnd = False
+        if TkinterDnD:
+            try:
+                self.TkdndVersion = TkinterDnD._require(self)
+                self.dnd = True
+            except Exception:
+                pass
         self.F = T.Fonts()
-        self.settings = load_settings()
         i18n.set_lang(self.settings.get("lang", "th"))
         self.title(APP_NAME)
-        self.geometry("1280x780")
-        self.minsize(1140, 680)
+        self.geometry("1300x800")
+        self.minsize(1160, 700)
         self._set_icon()
         self.store = projects.Store()
         self.rows, self.year, self.project = {}, None, None
         self.last_text, self.master_err = "", ""
         self.result, self.busy = None, False
         self._banner = (lambda: "", False)
-        self._notice = None
+        self._notice, self._notice_job = None, None
+        self.view = self.settings.get("view", "year")
+        self.cal_month = dt.date.today().month
         self.q = queue.Queue()
         self.hide_weekend = tk.BooleanVar(value=self.settings.get("hide_weekend", True))
         self._build()
@@ -79,9 +108,23 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------ พื้นฐาน
     def _build(self):
+        self.configure(fg_color=T.CANVAS)
         self._style_tree()
         self._build_sidebar()
         self._build_main()
+
+    def _rebuild(self):
+        """วาดหน้าจอใหม่ทั้งหมด (หลังสลับภาษา/ธีม) โดยคงรายการวันหยุด ปี และแถบแจ้งเดิม"""
+        notice = self._notice
+        for w in self.winfo_children():
+            w.destroy()
+        self._notice_job = None
+        self._build()
+        self._apply_year_ui()
+        self.select_project(self.store.active, check_stale=False)
+        if notice:
+            self.show_notice(*notice)
+        self.refresh_table()
 
     def _set_icon(self):
         ico = resource_path("assets", "icon.ico")
@@ -98,7 +141,7 @@ class App(ctk.CTk):
     def _bind_keys(self):
         def unless_typing(fn):
             def h(_e):
-                if isinstance(self.focus_get(), (tk.Entry, tk.Text)) and self.focus_get() is not self.pv:
+                if isinstance(self.focus_get(), (tk.Entry, tk.Text)):
                     return None
                 fn()
                 return "break"
@@ -106,6 +149,8 @@ class App(ctk.CTk):
         self.bind("<Control-o>", lambda e: self.import_pdf())
         self.bind("<Control-Return>", lambda e: self.generate())
         self.bind("<Control-g>", lambda e: self.generate())
+        self.bind("<Control-p>", lambda e: self.export_summary())
+        self.bind("<Control-z>", unless_typing(self.undo))
         self.bind("<Control-Left>", unless_typing(lambda: self.step_year(-1)))
         self.bind("<Control-Right>", unless_typing(lambda: self.step_year(1)))
 
@@ -130,6 +175,13 @@ class App(ctk.CTk):
         T.Tooltip(b, lambda: t(tip_key), self.F.tk(9))
         return b
 
+    def _segmented(self, parent, values, command, current, width):
+        s = ctk.CTkSegmentedButton(parent, values=values, command=command, height=28, font=self.F(12), width=width,
+                                   selected_color=T.SURFACE, selected_hover_color=T.SURFACE, unselected_color=T.INSET,
+                                   unselected_hover_color=T.LINE, text_color=T.INK, fg_color=T.INSET)
+        s.set(current)
+        return s
+
     # ------------------------------------------------------------ แถบข้าง
     def _build_sidebar(self):
         sb = ctk.CTkFrame(self, fg_color=T.CANVAS, corner_radius=0, width=216)
@@ -153,21 +205,18 @@ class App(ctk.CTk):
         self.new_btn = T.ghost_button(bottom, t("new_project"), self.new_menu, self.F(13), img="plus", anchor="w")
         self.new_btn.pack(fill="x")
         ctk.CTkFrame(bottom, fg_color=T.LINE, height=1).pack(fill="x", pady=10)
-        lang = ctk.CTkFrame(bottom, fg_color="transparent")
-        lang.pack(fill="x")
-        ctk.CTkLabel(lang, text="", image=T.icon("globe", size=16)).pack(side="left", padx=(8, 6))
-        self.lang_seg = ctk.CTkSegmentedButton(
-            lang, values=[LANG_LABEL[x] for x in i18n.LANGS], command=self._on_lang, height=28, font=self.F(12),
-            selected_color=T.SURFACE, selected_hover_color=T.SURFACE, unselected_color=T.INSET,
-            unselected_hover_color=T.LINE, text_color=T.INK, fg_color=T.INSET, width=96)
-        self.lang_seg.set(LANG_LABEL[i18n.get_lang()])
-        self.lang_seg.pack(side="left")
+        prefs = ctk.CTkFrame(bottom, fg_color="transparent")
+        prefs.pack(fill="x")
+        ctk.CTkLabel(prefs, text="", image=T.icon("globe", size=16)).pack(side="left", padx=(8, 6))
+        self._segmented(prefs, [LANG_LABEL[x] for x in i18n.LANGS], self._on_lang, LANG_LABEL[i18n.get_lang()], 96).pack(side="left")
+        dark = T.MODE == "dark"
+        self._icon_btn(prefs, "sun" if dark else "moon", "theme_light" if dark else "theme_dark", self._toggle_theme).pack(side="right")
         ver = ctk.CTkFrame(bottom, fg_color="transparent")
         ver.pack(fill="x", pady=(10, 0))
-        ctk.CTkLabel(ver, text="v%s" % __version__, font=self.F(10), text_color=T.INK4).pack(side="left", padx=10)
+        ctk.CTkLabel(ver, text="v%s" % __version__, font=self.F(10), text_color=T.INK3).pack(side="left", padx=10)
         if portable_dir():
             ctk.CTkLabel(ver, text=" " + t("portable"), image=T.icon("usb", "-a", 14), compound="left",
-                         font=self.F(10), text_color=T.ACCENT_H).pack(side="left")
+                         font=self.F(10), text_color=T.ACCENT_INK).pack(side="left")
 
     def refresh_sidebar(self):
         for w in self.proj_list.winfo_children():
@@ -177,7 +226,7 @@ class App(ctk.CTk):
             b = ctk.CTkButton(self.proj_list, text=p["name"], anchor="w", height=36, corner_radius=T.R_SM,
                               font=self.F(13, "bold" if on else "normal"),
                               fg_color=T.ACCENT_SOFT if on else "transparent",
-                              text_color=T.ACCENT_H if on else T.INK2, hover_color=T.ACCENT_SOFT if on else T.GHOST_H,
+                              text_color=T.ACCENT_INK if on else T.INK2, hover_color=T.ACCENT_SOFT if on else T.GHOST_H,
                               command=lambda pid=p["id"]: self.select_project(pid))
             b.pack(fill="x", pady=1)
 
@@ -188,12 +237,13 @@ class App(ctk.CTk):
         i18n.set_lang(lang)
         self.settings["lang"] = lang
         save_settings(self.settings)
-        for w in self.winfo_children():
-            w.destroy()
-        self._build()
-        self._apply_year_ui()
-        self.select_project(self.store.active, keep_notice=True)
-        self.refresh_table()
+        self._rebuild()
+
+    def _toggle_theme(self):
+        T.apply_mode("light" if T.MODE == "dark" else "dark")
+        self.settings["mode"] = T.MODE
+        save_settings(self.settings)
+        self._rebuild()
 
     # ------------------------------------------------------------ พื้นที่หลัก
     def _build_main(self):
@@ -202,7 +252,6 @@ class App(ctk.CTk):
         main.grid_columnconfigure(0, weight=1)
         main.grid_rowconfigure(2, weight=1)
 
-        # แถบหัว: ชื่อโครงการ + ปี + ปุ่มสร้าง
         top = ctk.CTkFrame(main, fg_color="transparent")
         top.grid(row=0, column=0, sticky="ew", padx=24, pady=(20, 6))
         top.grid_columnconfigure(0, weight=1)
@@ -215,6 +264,7 @@ class App(ctk.CTk):
         self.cap_lbl = ctk.CTkLabel(cap, text="", font=self.F(12), text_color=T.INK3)
         self.cap_lbl.pack(side="left")
         T.ghost_button(cap, t("edit"), self.edit_project, self.F(12), img="edit").pack(side="left", padx=(10, 0))
+        T.ghost_button(cap, t("history").rstrip("…"), self.show_history, self.F(12), img="history").pack(side="left")
         self._icon_btn(cap, "more", "more", self.project_menu).pack(side="left")
         right = ctk.CTkFrame(top, fg_color="transparent")
         right.grid(row=0, column=1, sticky="e")
@@ -233,25 +283,22 @@ class App(ctk.CTk):
         self.gen_btn = T.solid_button(right, "", self.generate, self.F(14, "bold"), 188, 42, img="sheet")
         self.gen_btn.pack(side="left")
 
-        # แถบแจ้งผล (ซ่อนไว้จนกว่าจะมี)
         self.notice = ctk.CTkFrame(main, fg_color=T.ACCENT_SOFT, corner_radius=T.R_MD)
         self.notice.grid(row=1, column=0, sticky="ew", padx=24, pady=(4, 2))
-        self.notice_lbl = ctk.CTkLabel(self.notice, text="", font=self.F(12), text_color=T.ACCENT_H, anchor="w", justify="left")
+        self.notice_lbl = ctk.CTkLabel(self.notice, text="", font=self.F(12), text_color=T.ACCENT_INK, anchor="w", justify="left")
         self.notice_lbl.pack(side="left", padx=14, pady=8)
         self.notice_btns = ctk.CTkFrame(self.notice, fg_color="transparent")
         self.notice_btns.pack(side="right", padx=8)
         self.notice.grid_remove()
 
-        # เนื้อหา: วันหยุด | ภาพรวม
         body = ctk.CTkFrame(main, fg_color="transparent")
         body.grid(row=2, column=0, sticky="nsew", padx=18, pady=(4, 0))
         body.grid_columnconfigure(0, weight=1)
-        body.grid_columnconfigure(1, weight=0, minsize=356)
+        body.grid_columnconfigure(1, weight=0, minsize=380)
         body.grid_rowconfigure(0, weight=1)
         self._build_holidays(body)
         self._build_preview(body)
 
-        # ท้ายหน้าต่าง
         foot = ctk.CTkFrame(main, fg_color="transparent")
         foot.grid(row=3, column=0, sticky="ew", padx=24, pady=(4, 10))
         ctk.CTkLabel(foot, text=t("save_to"), font=self.F(11), text_color=T.INK3).pack(side="left")
@@ -269,6 +316,7 @@ class App(ctk.CTk):
         c.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
         c.grid_columnconfigure(0, weight=1)
         c.grid_rowconfigure(2, weight=1)
+        self.h_card = c
         head = ctk.CTkFrame(c, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 6))
         self.h_title = ctk.CTkLabel(head, text="", font=self.F(15, "bold"), text_color=T.INK)
@@ -280,7 +328,8 @@ class App(ctk.CTk):
         T.soft_button(head, t("attach_pdf"), self.import_pdf, self.F(12, "bold"), img="pdf").pack(side="right", padx=6)
         self.banner = ctk.CTkFrame(c, fg_color=T.INSET, corner_radius=T.R_SM)
         self.banner.grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 6))
-        self.banner_lbl = ctk.CTkLabel(self.banner, text="", font=self.F(11), text_color=T.INK2, anchor="w", justify="left", wraplength=560)
+        self.banner_lbl = ctk.CTkLabel(self.banner, text="", font=self.F(11), text_color=T.INK2, anchor="w", justify="left",
+                                       wraplength=540, compound="left")
         self.banner_lbl.pack(fill="x", padx=10, pady=6)
         wrap = ctk.CTkFrame(c, fg_color="transparent")
         wrap.grid(row=2, column=0, sticky="nsew", padx=(10, 6), pady=(0, 12))
@@ -289,7 +338,7 @@ class App(ctk.CTk):
         cols = ("use", "date", "dow", "name", "src", "note")
         self.tree = ttk.Treeview(wrap, columns=cols, show="headings", style="T.Treeview", selectmode="extended")
         for col, key, w, a in (("use", "col_use", 44, "center"), ("date", "col_date", 70, "center"), ("dow", "col_dow", 92, "w"),
-                               ("name", "col_name", 280, "w"), ("src", "col_src", 76, "center"), ("note", "col_note", 120, "w")):
+                               ("name", "col_name", 260, "w"), ("src", "col_src", 76, "center"), ("note", "col_note", 110, "w")):
             self.tree.heading(col, text=t(key), anchor=a)
             self.tree.column(col, width=w, minwidth=w if col in ("use", "date", "src", "dow") else 90, anchor=a,
                              stretch=col in ("name", "note"))
@@ -299,45 +348,108 @@ class App(ctk.CTk):
         sbar.grid(row=0, column=1, sticky="ns", padx=(4, 0))
         self.empty_lbl = ctk.CTkLabel(wrap, text="", font=self.F(12), text_color=T.INK3, fg_color=T.SURFACE)
         self.tree.tag_configure("off", foreground=T.INK4)
-        self.tree.tag_configure("warn", background=T.WARN_BG)
+        self.tree.tag_configure("warn", background=T.WARN_BG, foreground=T.INK)
         self.tree.bind("<Button-1>", self._tree_click)
         self.tree.bind("<Double-1>", self._tree_dbl)
         self.tree.bind("<Button-3>", self._tree_menu)
         self.tree.bind("<space>", lambda e: (self.toggle_rows(), "break")[1])
         self.tree.bind("<Return>", lambda e: self._edit_selected())
         self.tree.bind("<Delete>", lambda e: self.delete_rows())
+        if self.dnd:
+            for w in (c, self.tree, self.banner, self.banner_lbl):
+                try:
+                    w.drop_target_register(DND_FILES)
+                    w.dnd_bind("<<DropEnter>>", self._drag_enter)
+                    w.dnd_bind("<<DropLeave>>", self._drag_leave)
+                    w.dnd_bind("<<Drop>>", self._drop)
+                except Exception:
+                    pass
 
     def _build_preview(self, body):
-        c = T.card(body, width=344)
+        c = T.card(body, width=372)
         c.grid(row=0, column=1, sticky="ns", padx=6, pady=6)
         c.grid_propagate(False)
         c.grid_columnconfigure(0, weight=1)
-        c.grid_rowconfigure(1, weight=1)
+        c.grid_rowconfigure(2, weight=1)
         head = ctk.CTkFrame(c, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 4))
-        ctk.CTkLabel(head, text=t("preview"), font=self.F(15, "bold"), text_color=T.INK).pack(side="left")
-        self.pv = tk.Text(c, font=self.F.tk(10), bg=T.SURFACE, fg=T.INK, relief="flat", highlightthickness=0, wrap="none",
-                          cursor="arrow", borderwidth=0, padx=16, pady=2, spacing1=3, spacing3=3, height=10, width=10)
-        self.pv.grid(row=1, column=0, sticky="nsew", padx=2)
+        head.grid(row=0, column=0, sticky="ew", padx=(16, 10), pady=(12, 2))
+        self.view_seg = self._segmented(head, [t("view_year"), t("view_month")], self._on_view,
+                                        t("view_year") if self.view == "year" else t("view_month"), 150)
+        self.view_seg.pack(side="left")
+        self._icon_btn(head, "print", "export_summary", self.export_summary).pack(side="right")
+        # แถบเลือกเดือน (เฉพาะมุมมองรายเดือน)
+        self.mbar = ctk.CTkFrame(c, fg_color="transparent")
+        self.mbar.grid(row=1, column=0, sticky="ew", padx=10, pady=(4, 0))
+        self._icon_btn(self.mbar, "left", "prev_month", lambda: self.step_month(-1)).pack(side="left")
+        self.m_lbl = ctk.CTkLabel(self.mbar, text="", font=self.F(14, "bold"), text_color=T.INK)
+        self.m_lbl.pack(side="left", expand=True)
+        self._icon_btn(self.mbar, "right", "next_month", lambda: self.step_month(1)).pack(side="right")
+        self.pv_box = ctk.CTkFrame(c, fg_color="transparent")
+        self.pv_box.grid(row=2, column=0, sticky="nsew", padx=2, pady=(4, 0))
+        self.pv = tk.Text(self.pv_box, font=self.F.tk(10), bg=T.SURFACE, fg=T.INK, relief="flat", highlightthickness=0, wrap="none",
+                          cursor="arrow", borderwidth=0, padx=14, pady=2, spacing1=3, spacing3=3, height=10, width=10)
         self.pv.tag_configure("hd", foreground=T.INK3, font=self.F.tk(9), spacing3=6)
         self.pv.tag_configure("mo", foreground=T.INK3, font=self.F.tk(10, "bold"))
         self.pv.tag_configure("shift", background=T.WARN_BG, foreground=T.WARN, font=self.F.tk(10, "bold"))
+        self.pv.tag_configure("manual", background=T.ACCENT, foreground="#FFFFFF", font=self.F.tk(10, "bold"))
         self.pv.tag_configure("skip", foreground=T.INK4, overstrike=True)
+        self.pv.tag_bind("mo", "<Enter>", lambda e: self.pv.configure(cursor="hand2"))
+        self.pv.tag_bind("mo", "<Leave>", lambda e: self.pv.configure(cursor="arrow"))
         self.pv.bind("<Key>", lambda e: "break")
+        self.cal = MonthCalendar(self.pv_box, self.F.tk, self._slot_menu, self._cal_hover, width=356)
         foot = ctk.CTkFrame(c, fg_color="transparent")
-        foot.grid(row=2, column=0, sticky="ew", padx=16, pady=(4, 14))
+        foot.grid(row=3, column=0, sticky="ew", padx=16, pady=(4, 12))
+        self.cal_hint = ctk.CTkLabel(foot, text="", font=self.F(11), text_color=T.INK2, anchor="w", justify="left", wraplength=330)
+        self.cal_hint.pack(anchor="w", fill="x")
         self.pv_sum = ctk.CTkLabel(foot, text="", font=self.F(12, "bold"), text_color=T.INK2, anchor="w")
         self.pv_sum.pack(anchor="w")
         leg = ctk.CTkFrame(foot, fg_color="transparent")
         leg.pack(anchor="w", pady=(2, 0))
-        ctk.CTkLabel(leg, text=" 12 ", font=self.F(10, "bold"), fg_color=T.WARN_BG, text_color=T.WARN,
-                     corner_radius=4, height=18).pack(side="left")
-        ctk.CTkLabel(leg, text=t("legend_shift"), font=self.F(10), text_color=T.INK3).pack(side="left", padx=(5, 14))
+        self.leg_holiday = ctk.CTkFrame(leg, fg_color="transparent")
+        for bg, fg, key, parent in ((T.WARN_BG, T.WARN, "legend_shift", leg), (T.ACCENT, "#FFFFFF", "legend_manual", leg),
+                                    (T.HOLIDAY_BG, T.HOLIDAY_INK, "legend_holiday", self.leg_holiday)):
+            ctk.CTkLabel(parent, text=" 12 ", font=self.F(10, "bold"), fg_color=bg, text_color=fg,
+                         corner_radius=4, height=18).pack(side="left")
+            ctk.CTkLabel(parent, text=t(key), font=self.F(10), text_color=T.INK3).pack(side="left", padx=(5, 12))
         tk.Label(leg, text="12", font=self.F.tk(9) + ("overstrike",), fg=T.INK4, bg=T.SURFACE).pack(side="left")
-        ctk.CTkLabel(leg, text=t("legend_skip"), font=self.F(10), text_color=T.INK3).pack(side="left", padx=(5, 0))
+        ctk.CTkLabel(leg, text=t("legend_skip"), font=self.F(10), text_color=T.INK3).pack(side="left", padx=(5, 12))
+        self._show_view()
+
+    # ------------------------------------------------------------ มุมมองปี / เดือน
+    def _on_view(self, label):
+        self.view = "year" if label == t("view_year") else "month"
+        self._show_view()
+        self.render_preview()
+
+    def _show_view(self):
+        self.pv.pack_forget()
+        self.cal.pack_forget()
+        if self.view == "month":
+            self.mbar.grid()
+            self.cal.pack(fill="both", expand=True, padx=8)
+            self.leg_holiday.pack(side="left")
+        else:
+            self.mbar.grid_remove()
+            self.pv.pack(fill="both", expand=True)
+            self.leg_holiday.pack_forget()
+        self.cal_hint.configure(text="")
+
+    def step_month(self, d):
+        self.cal_month = (self.cal_month - 1 + d) % 12 + 1
+        self.render_preview()
+
+    def open_month(self, m):
+        self.cal_month = m
+        self.view = "month"
+        self.view_seg.set(t("view_month"))
+        self._show_view()
+        self.render_preview()
+
+    def _cal_hover(self, text):
+        self.cal_hint.configure(text=text)
 
     # ------------------------------------------------------------ โครงการ
-    def select_project(self, pid, keep_notice=False):
+    def select_project(self, pid, keep_notice=False, check_stale=True):
         self.store.active = pid
         self.store.save()
         self.project = p = self.store.get()
@@ -351,13 +463,23 @@ class App(ctk.CTk):
             planner.read_master(projects.master_of(p), p.get("layout"))
         except Exception as e:
             self.master_err = str(e) if projects.master_of(p) else t("no_master")
-        if keep_notice and self._notice:
-            self.show_notice(*self._notice)
-        else:
+        if not keep_notice:
             self.hide_notice()
         if self.master_err:
-            self.show_notice(lambda: "⚠ %s" % self.master_err, kind="warn", buttons=[("edit_project", self.edit_project)])
+            self.show_notice(lambda: "⚠ %s" % self.master_err, kind="warn", buttons=[("edit_project", self.edit_project, "edit")])
+        elif check_stale:
+            self.check_stale()
         self.render_preview()
+
+    def check_stale(self):
+        """เตือนเมื่อแผนหลัก (หรือวันหยุด/วัน PM) เปลี่ยนหลังการสร้างไฟล์ครั้งล่าสุดของปีนี้"""
+        rec, why = projects.staleness(self.project, self.year, self._closed())
+        if not why:
+            return
+        when, year = rec["at"], self.year
+        key = "stale_master" if why == "master" else "stale_inputs"
+        self.show_notice(lambda: t(key, year=year, when=fmt_when(when)), kind="warn" if why == "master" else "ok",
+                         buttons=[("regenerate", self.generate, "sheet")])
 
     def edit_project(self):
         ProjectEditor(self, self.project, self._save_project)
@@ -367,12 +489,15 @@ class App(ctk.CTk):
         self.select_project(p["id"])
 
     def _popup(self, items, x=None, y=None):
-        m = tk.Menu(self, tearoff=0, font=self.F.tk(10))
+        m = tk.Menu(self, tearoff=0, font=self.F.tk(10), bg=T.SURFACE, fg=T.INK, activebackground=T.ACCENT_SOFT,
+                    activeforeground=T.INK, disabledforeground=T.INK4, selectcolor=T.INK, bd=1, relief="solid")
         for it in items:
             if it is None:
                 m.add_separator()
             elif it[0] == "check":
                 m.add_checkbutton(label=it[1], variable=it[2], command=it[3])
+            elif it[0] == "label":
+                m.add_command(label=it[1], state="disabled")
             else:
                 label, cmd, *rest = it
                 m.add_command(label=label, command=cmd, state=rest[0] if rest else "normal")
@@ -390,7 +515,8 @@ class App(ctk.CTk):
         ProjectEditor(self, self.store.duplicate(self.project["id"]), self._save_project)
 
     def project_menu(self):
-        self._popup([(t("export"), self.export_project), None, (t("delete_project"), self.delete_project)])
+        self._popup([(t("history"), self.show_history), (t("export_summary"), self.export_summary), None,
+                     (t("export"), self.export_project), None, (t("delete_project"), self.delete_project)])
 
     def export_project(self):
         path = filedialog.asksaveasfilename(defaultextension=".json", initialfile=projects.safe_name(self.project["name"]) + ".json",
@@ -418,9 +544,43 @@ class App(ctk.CTk):
             self.store.delete(self.project["id"])
             self.select_project(self.store.active)
 
+    # ------------------------------------------------------------ ประวัติ
+    def show_history(self):
+        p = self.project
+        win = ctk.CTkToplevel(self, fg_color=T.CANVAS)
+        win.title(t("history_title", name=p["name"]))
+        win.geometry("620x460")
+        win.transient(self)
+        win.bind("<Escape>", lambda e: win.destroy())
+        box = ctk.CTkScrollableFrame(win, fg_color=T.SURFACE, corner_radius=T.R_MD, border_width=1, border_color=T.LINE,
+                                     scrollbar_button_color=T.SURFACE, scrollbar_button_hover_color=T.LINE_STRONG)
+        box.pack(fill="both", expand=True, padx=16, pady=(16, 8))
+        hist = p.get("history") or []
+        if not hist:
+            ctk.CTkLabel(box, text=t("history_empty"), font=self.F(12), text_color=T.INK3).pack(pady=40)
+        for i, h in enumerate(hist):
+            if i:
+                ctk.CTkFrame(box, fg_color=T.LINE, height=1).pack(fill="x", padx=6)
+            row = ctk.CTkFrame(box, fg_color="transparent")
+            row.pack(fill="x", padx=6, pady=6)
+            txt = ctk.CTkFrame(row, fg_color="transparent")
+            txt.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(txt, text=t("history_row", year=h["year"], files=h["files"], rows="{:,}".format(h["rows"])),
+                         font=self.F(13, "bold"), text_color=T.INK, anchor="w").pack(anchor="w")
+            exists = Path(h.get("out", "")).exists()
+            ctk.CTkLabel(txt, text="%s · %s" % (fmt_when(h["at"]), self._short(h.get("out", ""), 48) if exists else t("missing")),
+                         font=self.F(11), text_color=T.INK3 if exists else T.WARN, anchor="w").pack(anchor="w")
+            if exists:
+                T.ghost_button(row, t("open_check"), lambda c=h.get("check"): open_path(c), self.F(11), img="check").pack(side="right")
+                T.ghost_button(row, t("open_folder"), lambda o=h["out"]: open_path(o), self.F(11), img="folder").pack(side="right")
+        T.soft_button(win, t("close"), win.destroy, self.F(13), 90).pack(side="right", padx=16, pady=(0, 14))
+
     # ------------------------------------------------------------ ปี / วันหยุด
     def _short(self, path, n=58):
         return path if len(path) <= n else "…" + path[-(n - 1):]
+
+    def _closed(self):
+        return {d: r.name for d, r in self.rows.items() if r.enabled}
 
     def step_year(self, d):
         self.set_year((self.year or dt.date.today().year) + d)
@@ -453,6 +613,10 @@ class App(ctk.CTk):
         self._apply_year_ui()
         if not initial:
             self.hide_notice()
+            if self.master_err:
+                self.show_notice(lambda: "⚠ %s" % self.master_err, kind="warn", buttons=[("edit_project", self.edit_project, "edit")])
+            else:
+                self.check_stale()
             self.refresh_table()
 
     def _apply_year_ui(self):
@@ -469,7 +633,7 @@ class App(ctk.CTk):
     def set_banner(self, text_fn, warn=False):
         self._banner = (text_fn, warn)
         self.banner.configure(fg_color=T.WARN_BG if warn else T.INSET)
-        self.banner_lbl.configure(text=text_fn(), text_color=T.WARN if warn else T.INK2)
+        self.banner_lbl.configure(text=text_fn(), text_color=T.WARN if warn else T.INK2, image=None)
 
     def refresh_table(self):
         sel = set(self.tree.selection())
@@ -496,39 +660,92 @@ class App(ctk.CTk):
         self.count_lbl.configure(text=t("n_days", n=on))
         self.render_preview()
 
+    def _preview_data(self):
+        p = self.project
+        return planner.preview(self.year, p["phases"], self._closed(), p.get("skip_songkran", True), p.get("skip_year_end", True),
+                               projects.overrides_for(p, self.year))
+
     def render_preview(self):
         if not self.project:
             return
-        closed = {d: r.name for d, r in self.rows.items() if r.enabled}
         phases = self.project["phases"]
-        data = planner.preview(self.year, phases, closed, self.project.get("skip_songkran", True), self.project.get("skip_year_end", True))
+        data = self._preview_data()
+        counts = {"shift": 0, "manual": 0, "skip": 0}
+        for ph in phases:
+            for m in range(1, 13):
+                for _, _, kind, _ in data[ph][m]:
+                    if kind != "ok":
+                        counts["skip" if kind in ("skip", "mskip") else kind] += 1
+        self.pv_sum.configure(text=t("pv_sum2", **counts) if counts["manual"] else t("pv_sum", **counts))
+        if self.view == "month":
+            self.m_lbl.configure(text="%s %d" % (i18n.month_short(self.cal_month), self.year))
+            self.cal.show(self.year, self.cal_month, phases, data, self._closed())
+            return
         pv = self.pv
         n = len(phases)
-        avail = 344 - 36
         mw = 44
-        colw = max(96, (avail - mw) // max(1, n))
+        colw = max(96, (372 - 32 - mw) // max(1, n))
         pv.configure(state="normal", tabs=tuple(mw + colw * i for i in range(n)))
         pv.delete("1.0", "end")
         pv.insert("end", "\t" + "\t".join("%s · %s" % (ph, i18n.weekday(c["weekday"], short=True)) for ph, c in phases.items()) + "\n", "hd")
-        nshift = nskip = 0
         for m in range(1, 13):
-            pv.insert("end", i18n.month_short(m), "mo")
+            tag = "mo%d" % m
+            pv.insert("end", i18n.month_short(m), ("mo", tag))
+            pv.tag_bind(tag, "<Button-1>", lambda e, mm=m: self.open_month(mm))
             for ph in phases:
                 pv.insert("end", "\t")
                 for old, new, kind, why in data[ph][m]:
                     if kind == "ok":
                         pv.insert("end", "%2d" % new.day)
-                    elif kind == "shift":
-                        nshift += 1
-                        pv.insert("end", "%2d" % new.day, "shift")
+                    elif kind in ("shift", "manual"):
+                        pv.insert("end", "%2d" % new.day, kind)
                     else:
-                        nskip += 1
                         pv.insert("end", "%2d" % old.day, "skip")
                     pv.insert("end", " ")
             pv.insert("end", "\n")
         pv.configure(state="disabled")
-        self.pv_sum.configure(text=t("pv_sum", shift=nshift, skip=nskip))
 
+    # ------------------------------------------------------------ ย้ายวัน PM เอง
+    def _slot_menu(self, ph, old, new, kind, x, y):
+        data = self._preview_data()[ph][old.month]
+        taken = {n for o, n, _, _ in data if n and o != old}
+        targets = move_targets(old, new, old.month, self._closed(), taken)
+        overridden = old.isoformat() in projects.overrides_for(self.project, self.year).get(ph, {})
+        items = [("label", t("slot_title", ph=ph, day=day_label(new or old)))]
+        items += [(t("move_to", day=day_label(d)), lambda d=d: self._set_override(ph, old, d)) for d in targets]
+        if not targets:
+            items.append(("label", t("no_target")))
+        items.append(None)
+        if kind not in ("skip", "mskip"):
+            items.append((t("skip_week"), lambda: self._set_override(ph, old, "skip")))
+        if overridden:
+            items.append((t("restore_auto"), lambda: self._set_override(ph, old, None)))
+        self._popup(items, x, y)
+
+    def _set_override(self, ph, old, value):
+        if value is not None and not isinstance(value, str) and value == old:
+            value = None                               # ย้ายกลับวันประจำเดิม = ไม่ต้องจำ
+        projects.set_override(self.project, self.year, ph, old, value)
+        self.store.upsert(self.project)
+        self.render_preview()
+
+    def clear_moves(self):
+        ov = copy.deepcopy(projects.overrides_for(self.project, self.year))
+        n = sum(len(v) for v in ov.values())
+        if not n:
+            return
+        self.project.setdefault("overrides", {}).pop(str(self.year), None)
+        self.store.upsert(self.project)
+        self.render_preview()
+        year = self.year
+
+        def undo():
+            self.project.setdefault("overrides", {})[str(year)] = ov
+            self.store.upsert(self.project)
+            self.render_preview()
+        self.offer_undo(lambda: t("cleared_moves", n=n), undo)
+
+    # ------------------------------------------------------------ ตารางวันหยุด
     def _row(self, iid):
         return self.rows[dt.date.fromisoformat(iid)]
 
@@ -573,10 +790,12 @@ class App(ctk.CTk):
         self.refresh_table()
 
     def holiday_menu(self):
+        has_moves = bool(projects.overrides_for(self.project, self.year))
         self._popup([("check", t("hide_weekend"), self.hide_weekend, self.refresh_table), None,
                      (t("fill_lib"), self.reload_library),
                      (t("show_text"), self.show_text, "normal" if self.last_text else "disabled"), None,
                      (t("delete_rows"), self.delete_rows, "normal" if self.tree.selection() else "disabled"),
+                     (t("clear_moves"), self.clear_moves, "normal" if has_moves else "disabled"),
                      (t("reset_year"), self.reset_year)])
 
     def reload_library(self):
@@ -589,19 +808,38 @@ class App(ctk.CTk):
         self.refresh_table()
         self.set_banner(lambda: t("b_filled", n=added) if added else t("b_nofill"))
 
+    def _snapshot(self):
+        return {d: replace(r) for d, r in self.rows.items()}, self._banner, self.last_text
+
+    def _restore(self, snap, year):
+        def undo():
+            if self.year != year:
+                self.set_year(year)
+            rows, banner, text = snap
+            self.rows = {d: replace(r) for d, r in rows.items()}
+            self.last_text = text
+            self._persist()
+            self.set_banner(*banner)
+            self.refresh_table()
+        return undo
+
     def reset_year(self):
-        if messagebox.askyesno(APP_NAME, t("confirm_reset", year=self.year)):
-            holidays_store.clear_year(self.year)
-            self.set_year(self.year)
+        snap, year = self._snapshot(), self.year
+        holidays_store.clear_year(self.year)
+        self.set_year(self.year)
+        self.offer_undo(lambda: t("reset_done", year=year), self._restore(snap, year))
 
     def delete_rows(self):
         sel = self.tree.selection()
         if not sel:
             return
+        snap, year = self._snapshot(), self.year
         for iid in sel:
             self.rows.pop(dt.date.fromisoformat(iid), None)
         self._persist()
         self.refresh_table()
+        n = len(sel)
+        self.offer_undo(lambda: t("deleted_rows", n=n), self._restore(snap, year))
 
     def add_row(self):
         self.edit_row(None)
@@ -619,7 +857,8 @@ class App(ctk.CTk):
         for label, var, pad in ((t("f_date"), dv, (20, 2)), (t("f_name"), nv, (12, 2))):
             ctk.CTkLabel(win, text=label, font=self.F(12), text_color=T.INK2).pack(anchor="w", padx=24, pady=pad)
             e = ctk.CTkEntry(win, textvariable=var, height=36, font=self.F(13), corner_radius=T.R_SM, fg_color=T.INSET,
-                             border_width=0, placeholder_text="12/08/%d" % self.year if var is dv else None)
+                             text_color=T.INK, border_width=0,
+                             placeholder_text="12/08/%d" % self.year if var is dv else None)
             e.pack(fill="x", padx=24)
             first = first or e
         win.after(200, first.focus_set)
@@ -647,12 +886,33 @@ class App(ctk.CTk):
         win.bind("<Return>", lambda e: ok())
         win.bind("<Escape>", lambda e: win.destroy())
 
-    # ------------------------------------------------------------ แนบ PDF
-    def import_pdf(self):
+    # ------------------------------------------------------------ แนบ PDF / ลากมาวาง
+    def _drag_enter(self, e):
+        self.banner.configure(fg_color=T.ACCENT_SOFT)
+        self.banner_lbl.configure(text=t("drop_here"), text_color=T.ACCENT_INK, image=T.icon("drop", "-a", 16))
+        return e.action
+
+    def _drag_leave(self, e):
+        self.set_banner(*self._banner)
+        return e.action
+
+    def _drop(self, e):
+        self.set_banner(*self._banner)
+        files = [f for f in self.tk.splitlist(e.data) if f]
+        doc = next((f for f in files if Path(f).suffix.lower() in DOC_EXT), None)
+        if not doc:
+            self.set_banner(lambda: "⚠ " + t("drop_bad"), warn=True)
+            return e.action
+        self.import_pdf(doc)
+        return e.action
+
+    def import_pdf(self, path=None):
         if self.busy:
             return
-        path = filedialog.askopenfilename(title=t("pdf_title"),
-                                          filetypes=[(t("ft_doc"), "*.pdf *.png *.jpg *.jpeg *.tif *.tiff"), (t("ft_all"), "*.*")])
+        if not path:
+            path = filedialog.askopenfilename(title=t("pdf_title"),
+                                              filetypes=[(t("ft_doc"), "*.pdf *.png *.jpg *.jpeg *.tif *.tiff *.bmp"),
+                                                         (t("ft_all"), "*.*")])
         if not path:
             return
         self._set_busy(True, t("reading"))
@@ -670,6 +930,7 @@ class App(ctk.CTk):
         self.after(100, self._poll)
 
     def _apply_pdf(self, res):
+        snap, year = self._snapshot(), self.year
         lib = {d for d, r in self.rows.items() if r.source in ("ไลบรารี", "PDF + ไลบรารี")}
         pdf_dates, same, new = set(), 0, 0
         for h in res.holidays:
@@ -706,6 +967,7 @@ class App(ctk.CTk):
                 lines.append(" · ".join(notes))
             return "\n".join(lines)
         self.set_banner(text, warn=bool(bad))
+        self.offer_undo(lambda: t("b_pdf", how=how, n=total, same=same, new=new, off=only_lib), self._restore(snap, year))
 
     def show_text(self):
         win = ctk.CTkToplevel(self, fg_color=T.CANVAS)
@@ -718,7 +980,7 @@ class App(ctk.CTk):
         box.configure(state="disabled")
         win.bind("<Escape>", lambda e: win.destroy())
 
-    # ------------------------------------------------------------ สร้างไฟล์
+    # ------------------------------------------------------------ สร้างไฟล์ / สรุป
     def _ensure_out(self):
         try:
             Path(self.out_dir).mkdir(parents=True, exist_ok=True)
@@ -734,14 +996,27 @@ class App(ctk.CTk):
             self.store.upsert(self.project)
             self.out_btn.configure(text=self._short(p))
 
+    def export_summary(self):
+        if not self.project:
+            return
+        try:
+            xlsx, page = report.write(self.project, self.year, self._closed(), self.out_dir)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, t("error", e=e))
+            return
+        self.show_notice(lambda: t("exported_summary", path=self._short(str(page.parent), 48)),
+                         buttons=[("open_print", lambda: webbrowser.open(page.resolve().as_uri()), "print"),
+                                  ("open_xlsx", lambda: open_path(xlsx), "sheet")])
+        webbrowser.open(page.resolve().as_uri())
+
     def generate(self):
         if self.busy:
             return
         self.commit_year()
         if self.master_err:
-            self.show_notice(lambda: "⚠ %s" % self.master_err, kind="warn", buttons=[("edit_project", self.edit_project)])
+            self.show_notice(lambda: "⚠ %s" % self.master_err, kind="warn", buttons=[("edit_project", self.edit_project, "edit")])
             return
-        closed = {d: r.name for d, r in self.rows.items() if r.enabled}
+        closed = self._closed()
         srcs = {d: r.source for d, r in self.rows.items() if r.enabled}
         if not closed and not messagebox.askyesno(APP_NAME, t("confirm_none")):
             return
@@ -756,10 +1031,13 @@ class App(ctk.CTk):
             return
         self.hide_notice()
         self._set_busy(True, "")
+        project, year = self.project, self.year
 
         def work():
             try:
-                self.q.put(("gen_done", planner.generate(opts, closed, srcs, progress=lambda i, n, m: self.q.put(("prog", (i, n, m))))))
+                res = planner.generate(opts, closed, srcs, progress=lambda i, n, m: self.q.put(("prog", (i, n, m))))
+                projects.record_generation(project, year, res, closed)
+                self.q.put(("gen_done", res))
             except planner.PlanError as e:
                 self.q.put(("err", str(e)))
             except Exception as e:
@@ -768,31 +1046,64 @@ class App(ctk.CTk):
         threading.Thread(target=work, daemon=True).start()
         self.after(100, self._poll)
 
-    # ------------------------------------------------------------ แถบแจ้ง / สถานะ
+    # ------------------------------------------------------------ แถบแจ้ง / เลิกทำ / สถานะ
     def show_notice(self, text_fn, kind="ok", buttons=()):
-        """text_fn: ฟังก์ชันคืนข้อความ (แปลใหม่ได้ตอนสลับภาษา)  buttons: [(คีย์ข้อความ, คำสั่ง)]"""
+        """text_fn: ฟังก์ชันคืนข้อความ (แปลใหม่ได้ตอนสลับภาษา)  buttons: [(คีย์ข้อความ, คำสั่ง[, ไอคอน])]"""
+        if self._notice_job:
+            self.after_cancel(self._notice_job)
+            self._notice_job = None
         self._notice = (text_fn, kind, buttons)
         warn = kind == "warn"
         self.notice.configure(fg_color=T.WARN_BG if warn else T.ACCENT_SOFT)
-        self.notice_lbl.configure(text=text_fn(), text_color=T.WARN if warn else T.ACCENT_H)
+        self.notice_lbl.configure(text=text_fn(), text_color=T.WARN if warn else T.ACCENT_INK)
         for w in self.notice_btns.winfo_children():
             w.destroy()
         for key, cmd, *img in buttons:
             ctk.CTkButton(self.notice_btns, text=t(key), command=cmd, height=28, corner_radius=T.R_SM, font=self.F(12, "bold"),
                           image=T.icon(img[0], "-a", 16) if img else None, compound="left",
-                          fg_color=T.SURFACE, hover_color=T.GHOST_H, text_color=T.WARN if warn else T.ACCENT_H).pack(side="left", padx=3, pady=6)
+                          fg_color=T.SURFACE, hover_color=T.GHOST_H, text_color=T.WARN if warn else T.ACCENT_INK
+                          ).pack(side="left", padx=3, pady=6)
         self.notice.grid()
 
     def hide_notice(self):
+        if self._notice_job:
+            self.after_cancel(self._notice_job)
+            self._notice_job = None
         self._notice = None
         self.notice.grid_remove()
 
+    def offer_undo(self, text_fn, undo_fn):
+        """ทำไปแล้วทันที + ปุ่มเลิกทำในแถบแจ้ง 8 วินาที (Ctrl+Z ก็ได้)"""
+        self._undo = undo_fn
+
+        def do_undo():
+            fn, self._undo = self._undo, None
+            if fn:
+                fn()
+                self.show_notice(lambda: t("undone"))
+                self._notice_job = self.after(3000, self.hide_notice)
+        self.show_notice(text_fn, buttons=[("undo", do_undo, "undo")])
+        self._undo_cb = do_undo
+
+        def expire():
+            self._notice_job = None
+            self._undo = None
+            self.hide_notice()
+        self._notice_job = self.after(UNDO_MS, expire)
+
+    def undo(self):
+        cb = getattr(self, "_undo_cb", None)
+        if cb and getattr(self, "_undo", None):
+            cb()
+
     def _show_result(self, res):
         self.result = res
+        self.store.upsert(self.project)
         target = str(res.zip_path or res.out_dir)
-        self.show_notice(lambda: t("done", files=len(res.files), rows="{:,}".format(res.total_rows), target=self._short(target, 52)),
+        self.show_notice(lambda: t("done", files=len(res.files), rows="{:,}".format(res.total_rows), target=self._short(target, 44)),
                          buttons=[("open_folder", lambda: open_path(res.out_dir), "folder"),
-                                  ("open_check", lambda: open_path(res.check_path), "check")])
+                                  ("open_check", lambda: open_path(res.check_path), "check"),
+                                  ("export_summary", self.export_summary, "print")])
         if res.warnings:
             w = res.warnings[:3]
             self.set_banner(lambda: "⚠ " + " | ".join(w), warn=True)
@@ -829,7 +1140,8 @@ class App(ctk.CTk):
             self.after(100, self._poll)
 
     def _on_close(self):
-        self.settings.update(year=self.year, hide_weekend=self.hide_weekend.get(), lang=i18n.get_lang())
+        self.settings.update(year=self.year, hide_weekend=self.hide_weekend.get(), lang=i18n.get_lang(), mode=T.MODE,
+                             view=self.view)
         save_settings(self.settings)
         self.store.save()
         self.destroy()

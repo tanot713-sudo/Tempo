@@ -4,3 +4,4 @@ holidays>=0.60
 pypdf>=4.0
 pypdfium2>=4.30
 Pillow>=10.0
+tkinterdnd2>=0.4.2

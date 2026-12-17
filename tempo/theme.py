@@ -9,17 +9,36 @@ from PIL import Image
 
 from .config import resource_path
 
-# พื้นผิว (ไล่ระดับเบามาก)  canvas -> surface -> inset
-CANVAS, SURFACE, INSET = "#F4F6F9", "#FFFFFF", "#EEF1F5"
-# เส้น
-LINE, LINE_STRONG = "#E4E8EE", "#CFD6DF"
-# ตัวอักษร 4 ระดับ
-INK, INK2, INK3, INK4 = "#0F1B2D", "#445267", "#76849A", "#A9B3C1"
-# สีเน้น
-ACCENT, ACCENT_H, ACCENT_SOFT = "#0E7C86", "#0B6A73", "#E1F0F2"
-GHOST_H = "#E9EDF2"
-WARN, WARN_BG = "#9A6A12", "#FFF3D6"
-DANGER = "#B42318"
+# สองชุดสี: สว่าง / มืด  (apply_mode ตั้งค่าตัวแปรระดับโมดูลด้านล่าง — วิดเจ็ตอ่านค่าตอนสร้าง จึงต้องวาดหน้าจอใหม่หลังสลับ)
+#   CANVAS -> SURFACE -> INSET : พื้นหน้าต่าง -> การ์ด -> ช่องกรอก/พื้นรอง  (โหมดมืด การ์ดสว่างกว่าพื้นเสมอ)
+#   INK..INK4 : ตัวอักษร 4 ระดับ (INK4 ใช้กับของที่ปิดอยู่เท่านั้น)   ACCENT_INK : ตัวอักษรสีเน้นบนพื้นการ์ด/ACCENT_SOFT
+PALETTES = {
+    "light": dict(CANVAS="#F4F6F9", SURFACE="#FFFFFF", INSET="#EEF1F5", LINE="#E4E8EE", LINE_STRONG="#CFD6DF",
+                  INK="#0F1B2D", INK2="#445267", INK3="#6B788C", INK4="#A9B3C1",
+                  ACCENT="#0E7C86", ACCENT_H="#0B6A73", ACCENT_SOFT="#E1F0F2", ACCENT_INK="#0B6A73",
+                  GHOST_H="#E9EDF2", WARN="#8A5D0C", WARN_BG="#FFF3D6", DANGER="#B42318", HOLIDAY_BG="#FCE8E6",
+                  HOLIDAY_INK="#A3271C", MANUAL_BG="#D7EEF0"),
+    "dark": dict(CANVAS="#0F161E", SURFACE="#18222D", INSET="#212D39", LINE="#273443", LINE_STRONG="#3A4858",
+                 INK="#E7EDF3", INK2="#B8C3CF", INK3="#93A0AF", INK4="#5E6C7B",
+                 ACCENT="#0E7C86", ACCENT_H="#0C8F9A", ACCENT_SOFT="#123B40", ACCENT_INK="#6FD6DE",
+                 GHOST_H="#24313E", WARN="#F2C46B", WARN_BG="#3A2D10", DANGER="#F97066", HOLIDAY_BG="#3B1E1E",
+                 HOLIDAY_INK="#F3A59D", MANUAL_BG="#14424A"),
+}
+ICON_TINTS = {"light": {"": "", "-a": "-a", "-w": "-w"}, "dark": {"": "-d", "-a": "-ad", "-w": "-w"}}
+MODE = "light"
+CANVAS = SURFACE = INSET = LINE = LINE_STRONG = INK = INK2 = INK3 = INK4 = None        # ตั้งโดย apply_mode
+ACCENT = ACCENT_H = ACCENT_SOFT = ACCENT_INK = GHOST_H = WARN = WARN_BG = DANGER = None
+HOLIDAY_BG = HOLIDAY_INK = MANUAL_BG = None
+
+
+def apply_mode(mode):
+    global MODE
+    MODE = mode if mode in PALETTES else "light"
+    globals().update(PALETTES[MODE])
+    ctk.set_appearance_mode(MODE)
+
+
+apply_mode("light")
 
 R_SM, R_MD, R_LG = 6, 10, 14      # รัศมีมุม: ปุ่ม/ช่อง, การ์ด, หน้าต่างย่อย
 
@@ -27,7 +46,8 @@ _ICONS = {}
 
 
 def icon(name, tint="", size=18):
-    """ไอคอนเส้นจาก assets/icons (วาดจาก SVG ด้วย tools/make_icon.py)  tint: "" เทา | "-w" ขาว | "-a" สีเน้น"""
+    """ไอคอนเส้นจาก assets/icons (วาดจาก SVG ด้วย tools/make_icon.py)  tint: "" เทา | "-w" ขาว | "-a" สีเน้น  (โหมดมืดเลือกสีอ่อนให้เอง)"""
+    tint = ICON_TINTS[MODE].get(tint, tint)
     key = (name, tint, size)
     if key not in _ICONS:
         try:
@@ -99,7 +119,7 @@ class Tooltip:
             return
         self.tip = tk.Toplevel(self.w)
         self.tip.wm_overrideredirect(True)
-        tk.Label(self.tip, text=text, bg=INK, fg="white", font=self.font, padx=8, pady=3).pack()
+        tk.Label(self.tip, text=text, bg=PALETTES["light"]["INK"], fg="white", font=self.font, padx=8, pady=3).pack()
         self.tip.update_idletasks()
         x = self.w.winfo_rootx() + self.w.winfo_width() // 2 - self.tip.winfo_width() // 2
         self.tip.wm_geometry("+%d+%d" % (max(0, x), self.w.winfo_rooty() + self.w.winfo_height() + 6))

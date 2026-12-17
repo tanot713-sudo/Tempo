@@ -1,0 +1,86 @@
+import datetime as dt
+import json
+
+from tempo import planner, projects, report
+from tempo.calendar_view import move_targets
+from tempo.projects import default_project, options_for, record_generation, set_override, staleness
+
+D = dt.date
+HOL = {D(2026, 6, 3): "วันเฉลิมฯ", D(2026, 7, 28): "วันเฉลิมฯ", D(2026, 7, 29): "อาสาฬหบูชา"}
+
+
+def slots(p, closed, year=2026):
+    return planner.preview(year, p["phases"], closed, overrides=projects.overrides_for(p, year))
+
+
+def test_events_for_warning_does_not_crash():
+    rule = {"tokens": ["W1", "M1"], "cells": {(1, 5): "M1"}, "weeks": 5}
+    warn = []
+    planner.events_for(rule, 1, [D(2026, 1, 7)], warn, "X")
+    assert warn and "W5" in warn[0]
+
+
+def test_manual_move_and_skip_and_restore():
+    p = default_project()
+    set_override(p, 2026, "PH1", D(2026, 6, 10), D(2026, 6, 12))          # พุธ -> ศุกร์
+    set_override(p, 2026, "PH1", D(2026, 6, 17), "skip")
+    jun = {o: (n, k) for o, n, k, _ in slots(p, HOL)["PH1"][6]}
+    assert jun[D(2026, 6, 10)] == (D(2026, 6, 12), "manual")
+    assert jun[D(2026, 6, 17)] == (None, "mskip")
+    assert jun[D(2026, 6, 3)][1] == "shift"                               # อัตโนมัติยังทำงาน
+    set_override(p, 2026, "PH1", D(2026, 6, 10), None)
+    set_override(p, 2026, "PH1", D(2026, 6, 17), None)
+    assert "2026" not in p.get("overrides", {})                          # ล้างหมดแล้วไม่เหลือค่าว่าง
+
+
+def test_override_onto_holiday_is_ignored():
+    p = default_project()
+    set_override(p, 2026, "PH1", D(2026, 7, 22), D(2026, 7, 28))          # 28 ก.ค. เป็นวันหยุด
+    jul = {o: k for o, n, k, _ in slots(p, HOL)["PH1"][7]}
+    assert jul[D(2026, 7, 22)] == "ok"
+
+
+def test_generate_uses_overrides(tmp_path):
+    p = default_project()
+    set_override(p, 2026, "PH1", D(2026, 6, 10), D(2026, 6, 11))
+    res = planner.generate(options_for(p, 2026, tmp_path), HOL)
+    assert any(ph == "PH1" and old == D(2026, 6, 10) and new == D(2026, 6, 11) and act == planner.MANUAL_MOVE
+               for ph, old, new, act, _ in res.log)
+    assert "11/06" in [s for s in res.summary if s[0] == "PH1" and s[1] == 6][0][3]
+
+
+def test_move_targets_same_week_free_days():
+    closed = {D(2026, 6, 3): "x"}
+    got = move_targets(D(2026, 6, 3), D(2026, 6, 2), 6, closed, taken=set())
+    assert got == [D(2026, 6, 1), D(2026, 6, 4), D(2026, 6, 5)]           # ไม่รวมวันหยุดและวันปัจจุบัน
+    assert D(2026, 6, 4) not in move_targets(D(2026, 6, 3), D(2026, 6, 2), 6, closed, taken={D(2026, 6, 4)})
+
+
+def test_history_and_staleness(tmp_path):
+    master = tmp_path / "m.xlsx"
+    master.write_bytes((projects.default_master()).read_bytes())
+    p = default_project()
+    p.update(master=str(master), bundled_master=False)
+    res = planner.generate(options_for(p, 2026, tmp_path / "out"), HOL)
+    record_generation(p, 2026, res, HOL)
+    assert staleness(p, 2026, HOL)[1] is None
+    assert staleness(p, 2026, {**HOL, D(2026, 8, 12): "วันแม่"})[1] == "inputs"
+    master.write_bytes(master.read_bytes() + b"\0")
+    assert staleness(p, 2026, HOL)[1] == "master"
+    assert staleness(p, 2027, HOL) == (None, None)
+    assert p["history"][0]["files"] == 24
+
+
+def test_export_drops_history(tmp_path):
+    st = projects.Store(tmp_path / "projects.json")
+    st.projects[0]["history"] = [{"year": 2026}]
+    st.export_project(st.active, tmp_path / "x.json")
+    assert "history" not in json.loads((tmp_path / "x.json").read_text(encoding="utf-8"))
+
+
+def test_summary_report(tmp_path):
+    p = default_project()
+    set_override(p, 2026, "PH2", D(2026, 6, 11), D(2026, 6, 12))
+    xlsx, page = report.write(p, 2026, HOL, tmp_path)
+    html = page.read_text(encoding="utf-8")
+    assert xlsx.exists() and "class=\"d manual\"" in html and "class=\"d shift\"" in html and "วันเฉลิมฯ" in html

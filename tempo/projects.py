@@ -65,7 +65,26 @@ def options_for(p, year, out_dir):
                    layout=p.get("layout"), file_pattern=p.get("file_pattern", DEFAULT_PATTERNS["file"]),
                    folder_pattern=p.get("folder_pattern", DEFAULT_PATTERNS["folder"]),
                    zip_pattern=p.get("zip_pattern", DEFAULT_PATTERNS["zip"]), headers=p.get("headers"),
-                   project_name=p.get("name", ""))
+                   project_name=p.get("name", ""), overrides=overrides_for(p, year))
+
+
+def overrides_for(p, year):
+    """วัน PM ที่ผู้ใช้ย้าย/ข้ามเองของปีนั้น {phase: {วันเดิม: วันใหม่|"skip"}}"""
+    return (p.get("overrides") or {}).get(str(year), {})
+
+
+def set_override(p, year, phase, old, value):
+    """value = date | "skip" | None (คืนค่าอัตโนมัติ)"""
+    ys = p.setdefault("overrides", {}).setdefault(str(year), {})
+    ph = ys.setdefault(phase, {})
+    if value is None:
+        ph.pop(old.isoformat(), None)
+    else:
+        ph[old.isoformat()] = value if value == "skip" else value.isoformat()
+    if not ph:
+        ys.pop(phase)
+    if not ys:
+        p["overrides"].pop(str(year))
 
 
 class Store:
@@ -125,14 +144,63 @@ class Store:
     def export_project(self, pid, path):
         p = copy.deepcopy(self.get(pid))
         p["master"] = master_of(p)
+        p.pop("history", None)                 # ประวัติเป็นของเครื่องนี้ ไม่ส่งต่อ
         Path(path).write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def import_project(self, path):
         p = json.loads(Path(path).read_text(encoding="utf-8"))
         p["id"] = uuid.uuid4().hex[:8]
         p["bundled_master"] = False
+        p.pop("history", None)
         p.setdefault("layout", dict(DEFAULT_LAYOUT))
         errs = validate(p)
         if errs:
             raise ValueError("; ".join(errs))
         return p
+
+
+# ------------------------------------------------------------------ ประวัติการสร้าง / ตรวจว่าแผนหลักเปลี่ยน
+HISTORY_MAX = 30
+
+
+def file_sha(path):
+    import hashlib
+    try:
+        return hashlib.sha1(Path(path).read_bytes()).hexdigest()
+    except Exception:
+        return ""
+
+
+def inputs_fingerprint(p, year, closed):
+    """ค่าที่ทำให้ผลต่างไป นอกจากแผนหลัก: วันหยุดที่เปิดใช้ + Phase + วันที่ย้ายเอง + กติกา"""
+    import hashlib
+    data = {"closed": sorted(d.isoformat() for d in closed), "phases": p.get("phases"),
+            "ov": overrides_for(p, year), "s": p.get("skip_songkran", True), "y": p.get("skip_year_end", True),
+            "layout": p.get("layout"), "pat": [p.get("file_pattern"), p.get("folder_pattern"), p.get("zip_pattern")]}
+    return hashlib.sha1(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def record_generation(p, year, res, closed, when=None):
+    import datetime as dt
+    rec = {"year": year, "at": (when or dt.datetime.now()).isoformat(timespec="minutes"),
+           "files": len(res.files), "rows": res.total_rows, "out": str(res.out_dir),
+           "zip": str(res.zip_path or ""), "check": str(res.check_path or ""),
+           "master_sha": file_sha(master_of(p)), "inputs": inputs_fingerprint(p, year, closed)}
+    p["history"] = ([rec] + list(p.get("history") or []))[:HISTORY_MAX]
+    return rec
+
+
+def last_generation(p, year):
+    return next((h for h in p.get("history") or [] if h.get("year") == year), None)
+
+
+def staleness(p, year, closed):
+    """เทียบกับการสร้างครั้งล่าสุดของปีนั้น -> (record, "master" | "inputs" | None)"""
+    rec = last_generation(p, year)
+    if not rec:
+        return None, None
+    if rec.get("master_sha") and file_sha(master_of(p)) != rec["master_sha"]:
+        return rec, "master"
+    if rec.get("inputs") != inputs_fingerprint(p, year, closed):
+        return rec, "inputs"
+    return rec, None

@@ -37,6 +37,17 @@ def selftest(out_path):
         lines.append("i18n: ok  icons: %d" % icons)
         ok &= icons >= 30
         lines.append("data dir: %s  portable=%s" % (settings_dir(), bool(portable_dir())))
+        from tempo import report
+        from tempo.projects import set_override
+        import datetime as _dt
+        proj = default_project()
+        set_override(proj, 2027, "PH1", _dt.date(2027, 6, 9), _dt.date(2027, 6, 11))
+        with tempfile.TemporaryDirectory() as td:
+            xl, page = report.write(proj, 2027, {d: n for d, n in hol}, td)
+            lines.append("summary: xlsx=%s html=%s" % (xl.exists(), page.exists()))
+            ok &= xl.exists() and page.exists()
+        import tkinterdnd2  # noqa: F401  (ลากไฟล์มาวาง)
+        lines.append("dnd lib: ok")
     except Exception as e:
         ok = False
         lines.append("ERROR: %r" % e)

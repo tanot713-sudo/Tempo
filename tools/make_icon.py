@@ -1,7 +1,7 @@
 """สร้างไฟล์ภาพจาก SVG ต้นฉบับ  รัน: python tools/make_icon.py   (ต้อง pip install cairosvg)
 
 assets/icon.svg        -> assets/icon.png (512) + assets/icon.ico (16-256)
-assets/icons/*.svg     -> assets/icons/<ชื่อ>.png (เทา) และ <ชื่อ>-w.png (ขาว สำหรับปุ่มสีเน้น)  ขนาด 48px วาดที่ 20-24px
+assets/icons/*.svg     -> assets/icons/<ชื่อ>.png (เทา) และ <ชื่อ>-w.png (ขาว สำหรับปุ่มสีเน้น), -a (สีเน้น), -d / -ad (โหมดมืด)  ขนาด 48px วาดที่ 20-24px
 ไฟล์ png ที่ได้ commit เข้า repo แล้ว โปรแกรมจึงไม่ต้องใช้ cairosvg ตอนรัน
 """
 import io
@@ -11,7 +11,7 @@ import cairosvg
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent / "assets"
-TINTS = {"": "#445267", "-w": "#FFFFFF", "-a": "#0B6A73"}
+TINTS = {"": "#445267", "-w": "#FFFFFF", "-a": "#0B6A73", "-d": "#B8C3CF", "-ad": "#6FD6DE"}   # -d / -ad = โหมดมืด
 
 
 def render(svg_bytes, size):

@@ -4,7 +4,7 @@ import os
 from PyInstaller.utils.hooks import collect_all
 
 datas, binaries, hiddenimports = [("assets", "assets")], [], []
-for pkg in ("customtkinter", "holidays", "pypdfium2", "pypdfium2_raw"):
+for pkg in ("customtkinter", "holidays", "pypdfium2", "pypdfium2_raw", "tkinterdnd2"):
     try:
         d, b, h = collect_all(pkg)
         datas += d
