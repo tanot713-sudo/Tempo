@@ -79,10 +79,19 @@ def test_plan_export_xlsx_and_html(tmp_path):
     path = plan_export.write_xlsx(p, 2026, HOL, tmp_path)
     wb = openpyxl.load_workbook(path)
     assert wb.sheetnames == ["PH1", "PH2"]
-    ws = wb["PH2"]
-    heads = [ws.cell(5, c).value for c in range(4, ws.max_column + 1)]
-    assert "12\nW2 ศ." in heads                                         # วันที่ย้ายเองแสดงวันใหม่
-    assert ws.cell(5, 4 + heads.index("12\nW2 ศ.")).fill.fgColor.rgb.endswith("E3F3F4")
+    ws = wb["PH2"]                                                        # แบบฟอร์มเดียวกับแผนหลัก Phase II
+    assert [ws.cell(2, c).value for c in range(1, 5)] == ["CODE", "TITLE", "By", "PERIOD"]
+    assert "PHASE II" in ws["A1"].value and "2026" in ws["A1"].value
+    codes = [ws.cell(r, 1).value for r in range(5, 13)]
+    assert codes[-1] == "WI08" and codes[0] == "WI01"
+    dates = [ws.cell(4, c).value for c in range(5, ws.max_column + 1)]
+    assert "12 มิ.ย." in dates                                            # วันที่ย้ายเองแสดงวันใหม่
+    assert ws.cell(4, 5 + dates.index("12 มิ.ย.")).fill.fgColor.rgb.endswith(plan_export.X_MANUAL)
+    july = [c for c in range(5, ws.max_column + 1) if str(ws.cell(4, c).value).endswith("ก.ค.")]
+    assert len(july) == 5 and ws.cell(3, july[-1]).value == "W5"          # ก.ค. 2026 มีพฤหัส 5 วัน
+    assert ws.cell(5, july[-1]).value == "W1" and ws.cell(10, july[-1]).value in (None, "")
+    one = openpyxl.load_workbook(plan_export.write_xlsx(p, 2026, HOL, tmp_path, month=6))["PH1"]
+    assert [one.cell(2, c).value for c in range(5, one.max_column + 1) if one.cell(2, c).value] == ["JUNE"]
     page = plan_export.write_html(p, 2026, HOL, tmp_path, month=6)
     html = page.read_text(encoding="utf-8")
     assert "th class='n manual'" in html and "th class='n shift'" in html and "มิถุนายน" in html

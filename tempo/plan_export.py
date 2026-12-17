@@ -3,18 +3,21 @@ PDF: เขียนเป็น HTML แล้วให้ Edge/Chrome แบ�
 ไม่พบเบราว์เซอร์ = เปิด HTML ให้สั่งพิมพ์เอง"""
 import datetime as dt
 import html
+import io
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from copy import copy
 from pathlib import Path
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from . import i18n, plan_model, projects
+from . import i18n, plan_model, planner, projects
+from .config import DEFAULT_LAYOUT
 from .i18n import t
 
 # สีพิมพ์ (โหมดสว่างเสมอ)
@@ -58,96 +61,234 @@ def _change_text(c):
 
 
 # ---------------------------------------------------------------------- Excel
+# ไฟล์ Excel ของแผน PM = แบบฟอร์มแผนหลักของ Phase นั้น (PM PLAN DLT MA PHASE-I / II (12 Month)) ทุกอย่าง
+# คัดลอกค่า สี ฟอนต์ ขนาดคอลัมน์ โลโก้ และการตั้งหน้าพิมพ์มาจากไฟล์แผนหลัก แล้วใส่วันที่จริงของปีนั้นเพิ่ม 1 แถวใต้ W1-W4
+# เดือนที่มีวัน PM 5 วันได้คอลัมน์ที่ 5 (งาน W1) · สัปดาห์ที่ข้าม = คอลัมน์สีเทา · วันที่เลื่อน/ย้ายเอง = ช่องวันที่มีสี
+X_SHIFT, X_MANUAL, X_SKIP = "FFE7BF", "CDEFF1", "D9D9D9"
+
+
+def _copy_style(src, dst):
+    if src is None or not src.has_style:
+        return
+    dst.font, dst.fill, dst.border = copy(src.font), copy(src.fill), copy(src.border)
+    dst.alignment, dst.number_format, dst.protection = copy(src.alignment), src.number_format, copy(src.protection)
+
+
+def _short_date(d):
+    return "%d %s" % (d.day, i18n.month_short(d.month))
+
+
+def _master_sheet(wb, project, plan, vis, month):
+    src = openpyxl.load_workbook(projects.master_for(project, plan.phase)).worksheets[0]
+    lay = dict(DEFAULT_LAYOUT, **(project.get("layout") or {}))
+    fr, fc, weeks = int(lay["first_row"]), int(lay["first_col"]), int(lay["weeks"])
+    hr = fr - 1                                                # แถว W1-W4
+    end_src = fc + 12 * weeks                                  # คอลัมน์แรกหลังเดือน ธ.ค. ในแผนหลัก
+    months = [m for m in range(1, 13) if month in (None, m)]
+    per = {m: [plan.cols[i] for i in vis if plan.cols[i].month == m] for m in months}
+    start, col = {}, fc
+    for m in months:
+        start[m] = col
+        col += max(len(per[m]), 1)
+    end_new = col
+    last_src = max(src.max_column, end_src - 1)
+
+    def src_col(m, k):                                        # คอลัมน์ต้นแบบของช่องที่ k (0..) ในเดือน m
+        return fc + (m - 1) * weeks + min(k, weeks - 1)
+
+    def map_col(c):                                           # คอลัมน์ของแผนหลัก -> คอลัมน์ในไฟล์ใหม่
+        if c < fc:
+            return c
+        if c >= end_src:
+            return end_new + (c - end_src)
+        m, k = (c - fc) // weeks + 1, (c - fc) % weeks
+        if m not in start:
+            return start[months[0]] if m < months[0] else end_new - 1
+        return start[m] + min(k, len(per[m]) - 1)
+
+    def map_row(r):
+        return r if r <= hr else r + 1
+
+    ws = wb.create_sheet(plan.phase)
+    codes = {}
+    for r in range(fr, src.max_row + 1):
+        v = src.cell(r, 1).value
+        if v and str(v).strip().upper().startswith(str(lay["code_prefix"]).upper()):
+            codes[r] = str(v).strip().upper()
+    rules = planner.read_master(projects.master_for(project, plan.phase), project.get("layout"))
+    for r in range(1, src.max_row + 1):
+        nr = map_row(r)
+        for c in list(range(1, fc)) + list(range(end_src, last_src + 1)):
+            s_cell = src.cell(r, c)
+            d = ws.cell(nr, map_col(c), s_cell.value)
+            _copy_style(s_cell, d)
+        for m in months:
+            for k, cl in enumerate(per[m] or [None]):
+                sc = src_col(m, k)
+                s_cell = src.cell(r, sc)
+                val = s_cell.value
+                if r == hr:
+                    val = t("g_skip") if cl and cl.skipped else ("W%d" % cl.n if cl else val)
+                elif r in codes and cl is not None:
+                    rule = rules.get(codes[r], {})
+                    if cl.skipped:
+                        val = None
+                    elif cl.n <= weeks:
+                        s_cell = src.cell(r, fc + (m - 1) * weeks + cl.n - 1)
+                        val = s_cell.value
+                    else:                                       # วัน PM วันที่ 5 ของเดือน: มีแต่งาน W1
+                        val = "W1" if "W1" in rule.get("tokens", []) else None
+                        for j in range(weeks):                  # ใช้รูปแบบจากช่องที่มีค่าเดียวกันในเดือนนั้น
+                            cand = src.cell(r, fc + (m - 1) * weeks + j)
+                            if (str(cand.value or "").strip().upper() or None) == val:
+                                s_cell = cand
+                                break
+                elif r >= fr and r not in codes:
+                    val = s_cell.value if k < weeks else None
+                d = ws.cell(nr, start[m] + k, val)
+                _copy_style(s_cell, d)
+                if cl is not None and cl.skipped and r >= fr and r in codes:
+                    d.fill = PatternFill("solid", fgColor=X_SKIP)
+    # แถววันที่จริง (ใต้ W1-W4)
+    dr = hr + 1
+    for c in range(1, fc):
+        _copy_style(src.cell(hr, c), ws.cell(dr, c))
+    for m in months:
+        for k, cl in enumerate(per[m]):
+            d = ws.cell(dr, start[m] + k, _short_date(cl.day) if not cl.skipped else _short_date(cl.old))
+            _copy_style(src.cell(hr, src_col(m, k)), d)
+            d.alignment = copy(d.alignment)
+            d.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True, text_rotation=0 if month else 90)
+            if cl.skipped:
+                d.fill = PatternFill("solid", fgColor=X_SKIP)
+                d.font = Font(name=d.font.name, sz=d.font.sz, strike=True, color="7F7F7F")
+            elif cl.kind == "shift":
+                d.fill = PatternFill("solid", fgColor=X_SHIFT)
+            elif cl.kind == "manual":
+                d.fill = PatternFill("solid", fgColor=X_MANUAL)
+    # รวมเซลล์ตามแผนหลัก
+    for rng in src.merged_cells.ranges:
+        r1, r2, c1, c2 = rng.min_row, rng.max_row, rng.min_col, rng.max_col
+        n1, n2 = map_row(r1), map_row(r2) + (1 if r1 < fr <= r2 + 1 and r2 == hr else 0)
+        if c1 < fc and c2 >= end_src - 1:                     # ทั้งแถว (หัวกระดาษ)
+            k1, k2 = c1, map_col(c2) if c2 >= end_src else end_new - 1
+        elif c1 >= fc and c2 < end_src and r2 < fr:          # ชื่อเดือน
+            m = (c1 - fc) // weeks + 1
+            if m not in start:
+                continue
+            k1, k2 = start[m], start[m] + max(len(per[m]), 1) - 1
+        else:
+            k1, k2 = map_col(c1), map_col(c2)
+        if (n1, k1) != (n2, k2):
+            ws.merge_cells(start_row=n1, start_column=k1, end_row=n2, end_column=k2)
+    # ขนาดคอลัมน์/แถว
+    for c in range(1, fc):
+        w = src.column_dimensions[get_column_letter(c)].width
+        if w:
+            ws.column_dimensions[get_column_letter(c)].width = w
+    for m in months:
+        for k in range(max(len(per[m]), 1)):
+            w = src.column_dimensions[get_column_letter(src_col(m, k))].width or 16
+            if month:                                          # เดือนเดียว: ขยายคอลัมน์ให้หัวกระดาษไม่ล้น
+                w = max(w, 400 / max(len(per[m]), 1))
+            ws.column_dimensions[get_column_letter(start[m] + k)].width = w
+    for c in range(end_src, last_src + 1):
+        w = src.column_dimensions[get_column_letter(c)].width
+        if w:
+            ws.column_dimensions[get_column_letter(map_col(c))].width = w
+    for r, dim in src.row_dimensions.items():
+        if dim.height:
+            ws.row_dimensions[map_row(r)].height = dim.height
+    ws.row_dimensions[dr].height = src.row_dimensions[hr].height and src.row_dimensions[hr].height * 1.6 or 60
+    # ชื่อเรื่อง + ปี
+    top = ws.cell(1, 1)
+    when = "%s %d" % (i18n.month_name(month), plan.year) if month else t("year_label", y=plan.year, be=plan.year + 543)
+    top.value = "%s\n%s" % (str(top.value or project["name"]).strip(), when)
+    top.alignment = Alignment(horizontal=top.alignment.horizontal or "center", vertical="center", wrap_text=True)
+    # โลโก้
+    for im in getattr(src, "_images", []):
+        try:
+            from openpyxl.drawing.image import Image as XLImage
+            new = XLImage(io.BytesIO(im._data()))
+            new.width, new.height = im.width, im.height
+            f, to = im.anchor._from, getattr(im.anchor, "to", None)
+            if to is not None:                                  # ขนาดที่แสดงจริงในแผนหลัก (ยึด 2 เซลล์)
+                cw = sum((src.column_dimensions[get_column_letter(c + 1)].width or 8.43) * 7 for c in range(f.col, to.col))
+                rh = sum((src.row_dimensions[r + 1].height or 15) * 96 / 72 for r in range(f.row, to.row))
+                w = cw + (to.colOff - f.colOff) / 9525
+                h = rh + (to.rowOff - f.rowOff) / 9525
+                if w > 0 and h > 0:
+                    new.width, new.height = w, h
+            f = im.anchor._from                                 # ยึดมุมบนซ้าย ขนาดเดิม (ไม่ยืดตามคอลัมน์)
+            ws.add_image(new, "%s%d" % (get_column_letter(map_col(f.col + 1)), map_row(f.row + 1)))
+        except Exception:
+            pass
+    # วันที่เลื่อน / ข้าม ต่อท้ายหมายเหตุของแผนหลัก
+    note_src = next((src.cell(r, c) for r in range(src.max_row, fr - 1, -1) for c in range(1, fc + 1)
+                     if r not in codes and src.cell(r, c).value), None)
+    r = ws.max_row + 2
+    note_col = note_src.column if note_src is not None else fc - 1
+    font = copy(note_src.font) if note_src is not None else Font(size=14)
+    ch = [c for c in plan.changes if c.month in months]
+    if ch:
+        cell = ws.cell(r, note_col, "%s %d" % (t("changes_title"), plan.year))
+        cell.font = Font(name=font.name, sz=font.sz, bold=True)
+        r += 1
+        for c in ch:
+            old, new_, kind, why = _change_text(c)
+            txt = "%s  →  %s" % (old, new_) + ("   (%s)" % kind if kind else "") + ("   %s" % why if why else "")
+            cell = ws.cell(r, note_col, txt)
+            cell.font = Font(name=font.name, sz=font.sz)
+            r += 1
+        r += 1
+    # คำอธิบายสี (ในแผนหลักเป็นรูปวาด คัดลอกไม่ได้ จึงทำจากช่องตาราง) ไว้มุมซ้ายล่างเหมือนแผนหลัก
+    level_fill = {}
+    for r in codes:
+        for c in range(fc, end_src):
+            v = str(src.cell(r, c).value or "").strip().upper()
+            v = "M1" if v == "M" else v
+            if v and v not in level_fill and src.cell(r, c).fill.fill_type:
+                level_fill[v] = copy(src.cell(r, c).fill)
+    thin = Side(style="thin", color="000000")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    first_note = min((map_row(r) for r in range(fr, src.max_row + 1) if r not in codes
+                      and any(src.cell(r, c).value for c in range(1, fc + 1))), default=ws.max_row + 2)
+    lr = first_note
+    items = [(level_fill.get(k), "= " + k) for k in ("W1", "M1", "M3", "Y1")]
+    items += [(PatternFill("solid", fgColor=f), "= " + t(k)) for f, k in
+              ((X_SHIFT, "legend_shift"), (X_MANUAL, "legend_manual"), (X_SKIP, "g_skip"))]
+    for fill, text in items:
+        sw = ws.cell(lr, 1)
+        sw.border = box
+        if fill is not None:
+            sw.fill = fill
+        lab = ws.cell(lr, 2)
+        lab.value, lab.data_type = text, "s"                  # "= W1" เป็นข้อความ ไม่ใช่สูตร
+        lab.font, lab.alignment = Font(name=font.name, sz=font.sz), Alignment(vertical="center")
+        need = (font.sz or 11) * 1.5
+        if (ws.row_dimensions[lr].height or 15) < need:
+            ws.row_dimensions[lr].height = need
+        lr += 1
+    # หน้าพิมพ์
+    ps, ws_ps = src.page_setup, ws.page_setup
+    ws_ps.orientation, ws_ps.paperSize = ps.orientation or "landscape", ps.paperSize or ws.PAPERSIZE_A4
+    ws_ps.fitToWidth, ws_ps.fitToHeight = 1, 1
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_margins = copy(src.page_margins)
+    ws.print_area = "A1:%s%d" % (get_column_letter(max(end_new - 1, ws.max_column)), ws.max_row)
+    ws.sheet_view.zoomScale = src.sheet_view.zoomScale or 25
+    ws.freeze_panes = ws.cell(dr + 1, fc)
+    return ws
+
+
 def write_xlsx(project, year, closed, out_dir, month=None):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / (base_name(project, year, month) + ".xlsx")
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
-    thin = Side(style="thin", color=LINE)
-    box = Border(left=thin, right=thin, top=thin, bottom=thin)
-    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     for plan, vis in plans(project, year, closed, month):
-        ws = wb.create_sheet(plan.phase)
-        ws["A1"] = _title(project, plan, month)
-        ws["A1"].font = Font(size=14, bold=True)
-        ws["A2"] = t("x_made", when=dt.datetime.now().strftime("%d/%m/%Y %H:%M"))
-        ws["A2"].font = Font(size=9, color="6B788C")
-        h1, h2, first = 4, 5, 4
-        for i, key in enumerate(("g_eq", "g_code", "g_per")):
-            ws.cell(h1, i + 1, t(key))
-            ws.merge_cells(start_row=h1, start_column=i + 1, end_row=h2, end_column=i + 1)
-        k = 0
-        while k < len(vis):
-            m = plan.cols[vis[k]].month
-            j = k
-            while j < len(vis) and plan.cols[vis[j]].month == m:
-                j += 1
-            ws.cell(h1, first + k, i18n.month_name(m))
-            if j - k > 1:
-                ws.merge_cells(start_row=h1, start_column=first + k, end_row=h1, end_column=first + j - 1)
-            k = j
-        for k, ci in enumerate(vis):
-            c = plan.cols[ci]
-            cell = ws.cell(h2, first + k, "%d\n%s" % (c.day.day, _sub(c)))
-            bg, fg = HEAD.get(c.kind, (HEADBG, "101828"))
-            cell.fill, cell.font = PatternFill("solid", fgColor=bg), Font(bold=True, color=fg, strike=c.skipped)
-        for row in ws.iter_rows(min_row=h1, max_row=h2, max_col=first + len(vis) - 1):
-            for cell in row:
-                cell.alignment, cell.border = center, box
-                if cell.row == h1 or cell.column < first:
-                    cell.fill, cell.font = PatternFill("solid", fgColor=HEADBG), Font(bold=True, color="475467")
-        r = h2 + 1
-        for row in plan.rows:
-            ws.cell(r, 1, "%s\n%s" % (row.title, ", ".join(row.equipment))).alignment = Alignment(vertical="center", wrap_text=True)
-            ws.cell(r, 2, row.code).alignment = center
-            ws.cell(r, 3, " ".join(row.tokens)).alignment = center
-            for k, ci in enumerate(vis):
-                c, lab = plan.cols[ci], ("" if plan.cols[ci].skipped else row.cells[ci])
-                cell = ws.cell(r, first + k, lab)
-                cell.alignment = center
-                if lab:
-                    bg, fg = CHIP[lab]
-                    cell.fill, cell.font = PatternFill("solid", fgColor=bg), Font(bold=True, color=fg)
-                else:
-                    cell.fill = PatternFill("solid", fgColor=EMPTY)
-            for col in range(1, first + len(vis)):
-                ws.cell(r, col).border = box
-            ws.row_dimensions[r].height = 30
-            r += 1
-        ws.cell(r, 1, t("g_total")).font = Font(bold=True)
-        for k, ci in enumerate(vis):
-            tot = plan.totals[ci]
-            cell = ws.cell(r, first + k, "–" if tot is None else tot)
-            cell.alignment, cell.font = center, Font(bold=True)
-        for col in range(1, first + len(vis)):
-            ws.cell(r, col).border = box
-            ws.cell(r, col).fill = PatternFill("solid", fgColor=HEADBG)
-        r += 2
-        ch = [c for c in plan.changes if c.month in {plan.cols[i].month for i in vis}]
-        if ch:
-            ws.cell(r, 1, t("changes_title")).font = Font(bold=True, size=12)
-            r += 1
-            for c in ch:
-                old, new, kind, why = _change_text(c)
-                ws.cell(r, 1, "%s → %s" % (old, new))
-                ws.cell(r, 2, kind)
-                ws.cell(r, 4, why)
-                r += 1
-        ws.cell(r + 1, 1, "  ".join("%s = %s" % (k, t("lv_" + k)) for k in ("W", "M", "M3", "Y"))).font = Font(size=9, color="6B788C")
-        ws.column_dimensions["A"].width = 34
-        ws.column_dimensions["B"].width = 8
-        ws.column_dimensions["C"].width = 13
-        for k in range(len(vis)):
-            ws.column_dimensions[get_column_letter(first + k)].width = 7
-        ws.row_dimensions[h2].height = 32
-        ws.freeze_panes = ws.cell(h2 + 1, first)
-        ws.page_setup.orientation = "landscape"
-        ws.page_setup.paperSize = ws.PAPERSIZE_A4
-        ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1 if month else 0, 0
-        ws.sheet_properties.pageSetUpPr.fitToPage = True
-        ws.print_title_cols = "A:C"
-        ws.print_title_rows = "%d:%d" % (h1, h2)
+        _master_sheet(wb, project, plan, vis, month)
     wb.save(path)
     return path
 
