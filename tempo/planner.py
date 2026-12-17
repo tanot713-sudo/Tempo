@@ -9,6 +9,7 @@ import openpyxl
 
 from .config import DEFAULT_HEADERS, DEFAULT_LAYOUT, DEFAULT_PATTERNS, MONTH_FILE
 from .thai_dates import THAI_WEEKDAYS
+from .i18n import t
 
 
 
@@ -53,7 +54,7 @@ def read_master(path, layout=None):
     try:
         ws = openpyxl.load_workbook(path, data_only=True).worksheets[0]
     except Exception as e:
-        raise PlanError("เปิดไฟล์แผนหลักไม่ได้: %s" % e)
+        raise PlanError(t("p_open_fail", e=e))
     rules = {}
     for r in range(first_row, ws.max_row + 1):
         code = ws.cell(r, 1).value
@@ -71,7 +72,7 @@ def read_master(path, layout=None):
                     cells[(m, sl)] = v
         rules[code] = {"title": ws.cell(r, 2).value, "tokens": tokens, "cells": cells, "weeks": weeks}
     if not rules:
-        raise PlanError("ไม่พบแถวงาน (รหัสขึ้นต้นด้วย %s) ในแผนหลัก ตรวจ 'แถวเริ่มต้น' และ 'คำนำหน้ารหัส' ในตั้งค่าขั้นสูง" % prefix)
+        raise PlanError(t("p_no_rows", prefix=prefix))
     return rules
 
 
@@ -144,7 +145,7 @@ def events_for(rule, month, dates, warn, label):
         if txt in ("", "W1"):
             continue
         if slot > len(dates):
-            warn.append("%s เดือน %d: แผนระบุ W%d แต่เดือนนี้มีวันทำงานแค่ %d วัน" % (label, month, slot, len(dates)))
+            warn.append(t("p_slot", label=label, m=month, slot=slot, n=len(dates)))
             continue
         d = dates[slot - 1]
         if txt in ("M", "M1"):
@@ -154,7 +155,7 @@ def events_for(rule, month, dates, warn, label):
         elif txt == "Y1":
             lv = ["M1"] + (["M3"] if month % 3 == 0 else []) + ["Y1"]
         else:
-            warn.append("%s เดือน %d W%d: ไม่รู้จักค่า '%s'" % (label, month, slot, txt))
+            warn.append(t("p_token", label=label, m=month, slot=slot, txt=txt))
             lv = []
         for t in lv:
             if t in pol:
@@ -225,7 +226,7 @@ def generate(opts, closed, sources=None, progress=None):
             rows = []
             for eq, wi in cfg["equipment"]:
                 if wi.upper() not in rules:
-                    raise PlanError("ไม่พบแถว %s ในแผนหลัก (ใช้โดย %s / %s)" % (wi, eq, ph))
+                    raise PlanError(t("p_missing", wi=wi, eq=eq, ph=ph))
                 for pol, d in events_for(rules[wi.upper()], m, dates, res.warnings, eq):
                     rows.append((eq, pol, d))
             for _, _, d in rows:
@@ -238,7 +239,7 @@ def generate(opts, closed, sources=None, progress=None):
             res.summary.append((ph, m, len(rows), ", ".join(d.strftime("%d/%m (%a)") for d in dates)))
             step += 1
             if progress:
-                progress(step, total_steps, "%s เดือน %d" % (ph, m))
+                progress(step, total_steps, t("p_progress", ph=ph, m=m))
     if opts.make_zip:
         res.zip_path = out_dir / opts.zip_pattern.format(year=year)
         with zipfile.ZipFile(res.zip_path, "w", zipfile.ZIP_DEFLATED) as z:

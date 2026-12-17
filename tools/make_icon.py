@@ -1,68 +1,36 @@
-"""สร้างไอคอนโปรแกรม Tempo (assets/icon.ico และ assets/icon.png)  รัน: python tools/make_icon.py"""
+"""สร้างไฟล์ภาพจาก SVG ต้นฉบับ  รัน: python tools/make_icon.py   (ต้อง pip install cairosvg)
+
+assets/icon.svg        -> assets/icon.png (512) + assets/icon.ico (16-256)
+assets/icons/*.svg     -> assets/icons/<ชื่อ>.png (เทา) และ <ชื่อ>-w.png (ขาว สำหรับปุ่มสีเน้น)  ขนาด 48px วาดที่ 20-24px
+ไฟล์ png ที่ได้ commit เข้า repo แล้ว โปรแกรมจึงไม่ต้องใช้ cairosvg ตอนรัน
+"""
+import io
 from pathlib import Path
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-S = 1024
-OUT = Path(__file__).resolve().parent.parent / "assets"
+import cairosvg
+from PIL import Image
 
-
-def lerp(a, b, t):
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+ROOT = Path(__file__).resolve().parent.parent / "assets"
+TINTS = {"": "#445267", "-w": "#FFFFFF", "-a": "#0B6A73"}
 
 
-def build():
-    # พื้นหลังไล่สี กรมท่า -> เขียวน้ำทะเล
-    bg = Image.new("RGBA", (S, S))
-    px = ImageDraw.Draw(bg)
-    top, bot = (23, 48, 107), (19, 163, 168)
-    for y in range(S):
-        px.line([(0, y), (S, y)], fill=lerp(top, bot, y / (S - 1)) + (255,))
-    mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, S - 1, S - 1], radius=230, fill=255)
-    base = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    base.paste(bg, (0, 0), mask)
+def render(svg_bytes, size):
+    return Image.open(io.BytesIO(cairosvg.svg2png(bytestring=svg_bytes, output_width=size, output_height=size))).convert("RGBA")
 
-    # เงาใบปฏิทิน
-    shadow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle([196, 290, 828, 850], radius=80, fill=(0, 20, 50, 120))
-    base = Image.alpha_composite(base, shadow.filter(ImageFilter.GaussianBlur(26)))
 
-    d = ImageDraw.Draw(base)
-    # ใบปฏิทิน
-    d.rounded_rectangle([190, 250, 834, 830], radius=80, fill=(255, 255, 255, 255))
-    # แถบหัว
-    head = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    hd = ImageDraw.Draw(head)
-    hd.rounded_rectangle([190, 250, 834, 830], radius=80, fill=(14, 124, 134, 255))
-    cut = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(cut).rectangle([190, 250, 834, 410], fill=255)
-    head.putalpha(ImageChops.multiply(head.split()[3], cut))
-    base = Image.alpha_composite(base, head)
-    d = ImageDraw.Draw(base)
-    # ห่วงสันปฏิทิน
-    for cx in (338, 686):
-        d.rounded_rectangle([cx - 30, 190, cx + 30, 330], radius=30, fill=(226, 232, 240, 255),
-                            outline=(12, 40, 80, 255), width=10)
-    # ตารางวัน (จุด)
-    for r in range(3):
-        for c in range(4):
-            cx, cy = 292 + c * 146, 500 + r * 108
-            if (r, c) == (1, 2):
-                continue
-            d.ellipse([cx - 34, cy - 34, cx + 34, cy + 34], fill=(203, 213, 225, 255))
-    # วันที่ถูกเลือก + เครื่องหมายถูก
-    cx, cy = 292 + 2 * 146, 500 + 108
-    d.ellipse([cx - 56, cy - 56, cx + 56, cy + 56], fill=(245, 158, 11, 255))
-    pts = [(cx - 28, cy + 2), (cx - 8, cy + 24), (cx + 30, cy - 22)]
-    d.line(pts, fill="white", width=20, joint="curve")
-    for p in (pts[0], pts[-1]):
-        d.ellipse([p[0] - 10, p[1] - 10, p[0] + 10, p[1] + 10], fill="white")
-    return base
+def main():
+    svg = (ROOT / "icon.svg").read_bytes()
+    big = render(svg, 1024)
+    big.resize((512, 512), Image.LANCZOS).save(ROOT / "icon.png")
+    sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+    frames = [render(svg, s) for s in sizes]                 # วาดใหม่ทุกขนาด ภาพเล็กจึงคม
+    frames[-1].save(ROOT / "icon.ico", sizes=[(s, s) for s in sizes], append_images=frames[:-1])
+    for f in sorted((ROOT / "icons").glob("*.svg")):
+        src = f.read_text(encoding="utf-8")
+        for suffix, color in TINTS.items():
+            render(src.replace("currentColor", color).encode(), 48).save(f.with_name(f.stem + suffix + ".png"))
+    print("saved", ROOT)
 
 
 if __name__ == "__main__":
-    OUT.mkdir(exist_ok=True)
-    img = build()
-    img.resize((512, 512), Image.LANCZOS).save(OUT / "icon.png")
-    img.save(OUT / "icon.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    print("saved", OUT)
+    main()

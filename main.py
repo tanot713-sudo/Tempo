@@ -28,6 +28,15 @@ def selftest(out_path):
         ok &= r
         import customtkinter, pypdfium2  # noqa: F401
         lines.append("gui libs: ok")
+        from tempo import i18n
+        from tempo.config import portable_dir, settings_dir
+        for k in ("th", "en"):
+            i18n.set_lang(k)
+            ok &= bool(i18n.t("generate", year=2027)) and "{" not in i18n.t("generate", year=2027)
+        icons = len(list(__import__("tempo.config", fromlist=["x"]).resource_path("assets", "icons").glob("*.png")))
+        lines.append("i18n: ok  icons: %d" % icons)
+        ok &= icons >= 30
+        lines.append("data dir: %s  portable=%s" % (settings_dir(), bool(portable_dir())))
     except Exception as e:
         ok = False
         lines.append("ERROR: %r" % e)

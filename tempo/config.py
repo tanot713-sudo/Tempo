@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -51,12 +52,47 @@ def resource_path(*parts):
     return base.joinpath(*parts)
 
 
+PORTABLE_DIR = "PMPlanData"
+DATA_NAME, OLD_DATA_NAME = "PM Plan", "Tempo"     # ชื่อโฟลเดอร์ตั้งค่า (เดิมชื่อ Tempo ย้ายให้อัตโนมัติ)
+
+
+def app_dir():
+    """โฟลเดอร์ที่ PMPlan.exe อยู่ (ตอนรันด้วย python = รากโปรเจกต์)"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+def portable_dir():
+    """โหมดพกพา: มีโฟลเดอร์ PMPlanData ข้าง PMPlan.exe -> เก็บทุกอย่างไว้ในนั้น (ใส่ USB ไปเครื่องอื่นได้)
+    ตั้ง TEMPO_DATA=<โฟลเดอร์> เพื่อบังคับตำแหน่งได้"""
+    env = os.environ.get("TEMPO_DATA")
+    if env:
+        return Path(env)
+    d = app_dir() / PORTABLE_DIR
+    return d if d.is_dir() else None
+
+
+def default_out_root():
+    pd = portable_dir()
+    return (pd / "output") if pd else Path.home() / "Documents" / DATA_NAME
+
+
 def settings_dir():
+    pd = portable_dir()
+    if pd:
+        pd.mkdir(parents=True, exist_ok=True)
+        return pd
     if os.name == "nt":
         root = Path(os.environ.get("APPDATA", Path.home()))
     else:
         root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    d = root / "Tempo"
+    d, old = root / DATA_NAME, root / OLD_DATA_NAME
+    if not d.exists() and old.is_dir():
+        try:
+            shutil.copytree(old, d)          # ย้ายโครงการ/วันหยุดที่บันทึกไว้จากชื่อเดิม
+        except Exception:
+            pass
     d.mkdir(parents=True, exist_ok=True)
     return d
 

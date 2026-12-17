@@ -1,14 +1,14 @@
-name: Build Tempo.exe
+name: Build PMPlan.exe
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write        # ใช้แนบไฟล์ exe เข้า Release ตอน push tag
+  contents: write        # ใช้แนบไฟล์เข้า Release ตอน push tag
 
 jobs:
   build:
@@ -43,24 +43,43 @@ jobs:
           & "$dst\tesseract.exe" --list-langs
 
       - name: Build exe
-        run: pyinstaller --noconfirm --clean Tempo.spec
+        run: pyinstaller --noconfirm --clean PMPlan.spec
 
       - name: Self-test the built exe
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath "dist\Tempo.exe" -ArgumentList "--selftest","selftest.txt" -Wait -PassThru
+          $p = Start-Process -FilePath "dist\PMPlan.exe" -ArgumentList "--selftest","selftest.txt" -Wait -PassThru
           Get-Content selftest.txt
           if ($p.ExitCode -ne 0) { throw "selftest failed" }
 
+      - name: Make portable folder (exe + PMPlanData)
+        shell: pwsh
+        run: |
+          $dir = "portable\PMPlan"
+          New-Item -ItemType Directory -Force "$dir\PMPlanData" | Out-Null
+          Copy-Item "dist\PMPlan.exe" $dir
+          Copy-Item "portable_readme.txt" "$dir\README.txt"
+          # ตรวจว่าโหมดพกพาเก็บข้อมูลไว้ในโฟลเดอร์ PMPlanData จริง
+          $p = Start-Process -FilePath "$dir\PMPlan.exe" -ArgumentList "--selftest","$PWD\selftest-portable.txt" -Wait -PassThru
+          Get-Content selftest-portable.txt
+          if ($p.ExitCode -ne 0) { throw "portable selftest failed" }
+          if (-not (Select-String -Path selftest-portable.txt -Pattern "portable=True" -Quiet)) { throw "portable mode not detected" }
+          Remove-Item "$dir\PMPlanData\*" -Recurse -Force
+          Compress-Archive -Path $dir -DestinationPath "dist\PMPlan-portable.zip" -Force
+
       - uses: actions/upload-artifact@v4
         with:
-          name: Tempo-windows
-          path: dist/Tempo.exe
+          name: PMPlan-windows
+          path: |
+            dist/PMPlan.exe
+            dist/PMPlan-portable.zip
           if-no-files-found: error
 
       - name: Attach to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Tempo.exe
+          files: |
+            dist/PMPlan.exe
+            dist/PMPlan-portable.zip
           generate_release_notes: true

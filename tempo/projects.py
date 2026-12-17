@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .config import (DEFAULT_HEADERS, DEFAULT_LAYOUT, DEFAULT_PATTERNS, DEFAULT_PHASES, default_master,
                      settings_dir)
+from .i18n import t
 
 
 def default_project():
@@ -19,8 +20,9 @@ def default_project():
     }
 
 
-def blank_project(name="โครงการใหม่"):
+def blank_project(name=None):
     p = default_project()
+    name = name or t("blank_name")
     p.update(id=uuid.uuid4().hex[:8], name=name, bundled_master=False, master="")
     p["phases"] = {"PH1": {"weekday": 2, "fallback": [1, 4, 0], "equipment": []}}
     return p
@@ -38,21 +40,21 @@ def validate(p):
     """คืนลิสต์ข้อความผิดพลาด (ว่าง = ใช้ได้)"""
     err = []
     if not p.get("name", "").strip():
-        err.append("ต้องตั้งชื่อโครงการ")
+        err.append(t("v_name"))
     if not p.get("phases"):
-        err.append("ต้องมีอย่างน้อย 1 Phase")
+        err.append(t("v_phase"))
     for ph, cfg in p.get("phases", {}).items():
         if not cfg.get("equipment"):
-            err.append("Phase %s ยังไม่มีรายการอุปกรณ์" % ph)
+            err.append(t("v_eq", ph=ph))
         if cfg.get("weekday") not in range(5):
-            err.append("Phase %s: วันประจำสัปดาห์ต้องเป็นจันทร์-ศุกร์" % ph)
+            err.append(t("v_wd", ph=ph))
     fp, dp = p.get("file_pattern", ""), p.get("folder_pattern", "")
     if "{phase}" not in fp + dp:
-        err.append("รูปแบบชื่อไฟล์/โฟลเดอร์ต้องมี {phase}")
+        err.append(t("v_phase_pat"))
     if "{n}" not in fp and "{mon}" not in fp:
-        err.append("รูปแบบชื่อไฟล์ต้องมี {n} หรือ {mon} เพื่อไม่ให้ชื่อซ้ำ")
+        err.append(t("v_n_pat"))
     if len(p.get("headers", [])) != 4:
-        err.append("หัวคอลัมน์ต้องมี 4 ช่อง")
+        err.append(t("v_headers"))
     return err
 
 
@@ -106,7 +108,7 @@ class Store:
 
     def duplicate(self, pid):
         p = copy.deepcopy(self.get(pid))
-        p.update(id=uuid.uuid4().hex[:8], name=p["name"] + " (สำเนา)", out="")
+        p.update(id=uuid.uuid4().hex[:8], name=p["name"] + t("copy_suffix"), out="")
         if p.get("bundled_master"):
             p["bundled_master"], p["master"] = False, str(default_master())
         return p

@@ -17,6 +17,7 @@ from pathlib import Path
 from .config import resource_path
 from .thai_dates import (THAI_MONTHS, THAI_MONTH_ABBR, THAI_MONTH_ABBR_RE, THAI_WEEKDAYS,
                          be_to_ce, to_ascii_digits)
+from .i18n import t, weekday
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 
@@ -154,10 +155,9 @@ def parse_announcement(text, default_year):
                 if wd_m and len(days) == 1:
                     want = THAI_WEEKDAYS.index(wd_m.group("wd"))
                     if date.weekday() != want:
-                        warn = "ในเอกสารเป็นวัน%s แต่ปฏิทินเป็นวัน%s (OCR อาจอ่านผิด)" % (
-                            THAI_WEEKDAYS[want], THAI_WEEKDAYS[date.weekday()])
+                        warn = t("o_wd_mismatch", doc=weekday(want), cal=weekday(date.weekday()))
                 elif not wd_m and "วัน" not in name:
-                    warn = "ไม่พบชื่อวัน/ชื่อวันหยุดชัดเจน ตรวจว่าใช่วันหยุดหรือไม่"
+                    warn = t("o_unclear")
                     enabled = False
                 prev = rows.get(date)
                 cand = ParsedHoliday(date, name or "วันหยุด", enabled, warn)
@@ -165,9 +165,9 @@ def parse_announcement(text, default_year):
                     rows[date] = cand
     notes = []
     if other_year:
-        notes.append("ข้าม %d รายการที่เป็นปีอื่น" % other_year)
+        notes.append(t("o_other_year", n=other_year))
     if doc_year and doc_year != default_year:
-        notes.append("เอกสารระบุปี ค.ศ. %d แต่ปีที่เลือกคือ %d" % (doc_year, default_year))
+        notes.append(t("o_doc_year", doc=doc_year, sel=default_year))
     return sorted(rows.values(), key=lambda h: h.date), doc_year, notes
 
 
@@ -202,16 +202,16 @@ def ocr_ready():
     """คืน (พร้อมหรือไม่, ข้อความอธิบาย)"""
     exe, td = find_tesseract()
     if not exe:
-        return False, "ไม่พบ Tesseract OCR (ใน exe ที่ build จาก GitHub จะมีมาให้แล้ว)"
+        return False, t("o_no_tess")
     env = dict(os.environ)
     if td:
         env["TESSDATA_PREFIX"] = td
     try:
         out = _run([exe, "--list-langs"], env).stdout.decode("utf-8", "ignore")
     except Exception as e:
-        return False, "เรียก Tesseract ไม่ได้: %s" % e
+        return False, t("o_tess_fail", e=e)
     if "tha" not in out.split():
-        return False, "Tesseract ไม่มีข้อมูลภาษาไทย (tha.traineddata)"
+        return False, t("o_no_thai")
     return True, exe
 
 
@@ -250,7 +250,7 @@ def ocr_document(path, progress=None, psm=6):
     for img in _render_pages(path):
         n += 1
         if progress:
-            progress("OCR หน้า %d ..." % n)
+            progress(t("o_page", n=n))
         texts.append(_ocr_image(img, exe, env, psm))
     return "\n".join(texts), n
 
@@ -271,13 +271,13 @@ def import_document(path, default_year, progress=None):
     best = None
     if path.suffix.lower() == ".pdf":
         if progress:
-            progress("อ่านข้อความใน PDF ...")
+            progress(t("o_reading"))
         text, res.pages = extract_pdf_text(path)
         hol, dy, notes = parse_announcement(text, default_year)
         if len(hol) >= 3:
             res.text, res.method, res.holidays, res.doc_year, res.notes = text, "text", hol, dy, notes
             return res
-        res.notes.append("PDF นี้ไม่มีข้อความที่อ่านได้ (เป็นภาพสแกน) -> ใช้ OCR")
+        res.notes.append(t("o_scanned"))
     # OCR
     best_n = -1
     for psm in (6, 4):
@@ -292,5 +292,5 @@ def import_document(path, default_year, progress=None):
     res.holidays, res.doc_year = hol, dy
     res.notes += notes
     if len(hol) < 3:
-        res.notes.append("อ่านวันหยุดได้น้อยผิดปกติ ลองใช้ไฟล์ที่ชัดขึ้น หรือกดเพิ่มวันเอง")
+        res.notes.append(t("o_few"))
     return res
