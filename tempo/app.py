@@ -107,24 +107,37 @@ class App(ctk.CTk, _DnDBase):
         self._bind_keys()
 
     # ------------------------------------------------------------ พื้นฐาน
-    def _build(self):
-        self.configure(fg_color=T.CANVAS)
-        self._style_tree()
+    def _build(self, style=True):
+        """หน้าจอทั้งหมดอยู่ในกรอบเดียว (self.shell) เพื่อให้สร้างชุดใหม่ซ้อนไว้ข้างใต้แล้วสลับทีเดียวได้"""
+        if style:
+            self.configure(fg_color=T.CANVAS)
+            self._style_tree()
+        self.shell = ctk.CTkFrame(self, fg_color=T.CANVAS, corner_radius=0)
+        self.shell.place(x=0, y=0, relwidth=1, relheight=1)
         self._build_sidebar()
         self._build_main()
 
     def _rebuild(self):
-        """วาดหน้าจอใหม่ทั้งหมด (หลังสลับภาษา/ธีม) โดยคงรายการวันหยุด ปี และแถบแจ้งเดิม"""
-        notice = self._notice
+        """วาดหน้าจอใหม่ (หลังสลับภาษา/ธีม) โดยคงรายการวันหยุด ปี และแถบแจ้งเดิม
+        สร้างชุดใหม่ไว้ใต้ชุดเดิมจนวาดเสร็จ แล้วค่อยเอาชุดเดิมออก หน้าจอจึงไม่ว่างหรือกระพริบระหว่างทาง"""
+        notice, old = self._notice, self.shell
         for w in self.winfo_children():
-            w.destroy()
+            if isinstance(w, tk.Toplevel):
+                w.destroy()
+        if self._notice_job:
+            self.after_cancel(self._notice_job)
         self._notice_job = None
-        self._build()
+        self._build(style=False)                       # สีตาราง (ttk) ใช้ร่วมกันทั้งแอป เปลี่ยนตอนสลับจริง
+        self.shell.lower(old)
         self._apply_year_ui()
         self.select_project(self.store.active, check_stale=False)
         if notice:
             self.show_notice(*notice)
         self.refresh_table()
+        self.update_idletasks()
+        self.configure(fg_color=T.CANVAS)
+        self._style_tree()
+        old.destroy()
 
     def _set_icon(self):
         ico = resource_path("assets", "icon.ico")
@@ -184,10 +197,10 @@ class App(ctk.CTk, _DnDBase):
 
     # ------------------------------------------------------------ แถบข้าง
     def _build_sidebar(self):
-        sb = ctk.CTkFrame(self, fg_color=T.CANVAS, corner_radius=0, width=216)
+        sb = ctk.CTkFrame(self.shell, fg_color=T.CANVAS, corner_radius=0, width=216)
         sb.pack(side="left", fill="y")
         sb.pack_propagate(False)
-        ctk.CTkFrame(self, fg_color=T.LINE, width=1, corner_radius=0).pack(side="left", fill="y")
+        ctk.CTkFrame(self.shell, fg_color=T.LINE, width=1, corner_radius=0).pack(side="left", fill="y")
         brand = ctk.CTkFrame(sb, fg_color="transparent")
         brand.pack(fill="x", padx=18, pady=(20, 18))
         try:
@@ -247,7 +260,7 @@ class App(ctk.CTk, _DnDBase):
 
     # ------------------------------------------------------------ พื้นที่หลัก
     def _build_main(self):
-        main = ctk.CTkFrame(self, fg_color="transparent")
+        main = ctk.CTkFrame(self.shell, fg_color="transparent")
         main.pack(side="left", fill="both", expand=True)
         main.grid_columnconfigure(0, weight=1)
         main.grid_rowconfigure(2, weight=1)
@@ -458,11 +471,7 @@ class App(ctk.CTk, _DnDBase):
         self.cap_lbl.configure(text=" · ".join("%s %s" % (ph, i18n.weekday(c["weekday"])) for ph, c in p["phases"].items()))
         self.out_dir = p.get("out") or str(default_out_root() / projects.safe_name(p["name"]))
         self.out_btn.configure(text=self._short(self.out_dir))
-        self.master_err = ""
-        try:
-            planner.read_master(projects.master_of(p), p.get("layout"))
-        except Exception as e:
-            self.master_err = str(e) if projects.master_of(p) else t("no_master")
+        self.master_err = self._master_error(p)
         if not keep_notice:
             self.hide_notice()
         if self.master_err:
@@ -470,6 +479,25 @@ class App(ctk.CTk, _DnDBase):
         elif check_stale:
             self.check_stale()
         self.render_preview()
+
+    def _master_error(self, p):
+        """ตรวจว่าเปิดแผนหลักได้ไหม จำผลไว้จนกว่าไฟล์หรือรูปแบบจะเปลี่ยน (เปิด Excel ทุกครั้งทำให้ช้า)"""
+        path = projects.master_of(p)
+        try:
+            st = os.stat(path) if path else None
+            key = (str(path), st and st.st_mtime_ns, st and st.st_size, repr(p.get("layout")), i18n.get_lang())
+        except OSError:
+            key = None
+        cache = getattr(self, "_master_cache", None)
+        if key and cache and cache[0] == key:
+            return cache[1]
+        err = ""
+        try:
+            planner.read_master(path, p.get("layout"))
+        except Exception as e:
+            err = str(e) if path else t("no_master")
+        self._master_cache = (key, err)
+        return err
 
     def check_stale(self):
         """เตือนเมื่อแผนหลัก (หรือวันหยุด/วัน PM) เปลี่ยนหลังการสร้างไฟล์ครั้งล่าสุดของปีนี้"""
