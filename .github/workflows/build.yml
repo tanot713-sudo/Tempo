@@ -1,0 +1,66 @@
+name: Build Tempo.exe
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write        # ใช้แนบไฟล์ exe เข้า Release ตอน push tag
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install Python packages
+        run: pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Prepare Tesseract OCR (Thai)
+        shell: pwsh
+        run: |
+          choco install tesseract -y --no-progress
+          $src = "C:\Program Files\Tesseract-OCR"
+          $dst = "vendor\tesseract"
+          New-Item -ItemType Directory -Force "$dst\tessdata" | Out-Null
+          Copy-Item "$src\tesseract.exe" $dst
+          Copy-Item "$src\*.dll" $dst
+          Copy-Item "$src\tessdata\eng.traineddata" "$dst\tessdata"
+          Invoke-WebRequest "https://github.com/tesseract-ocr/tessdata_best/raw/main/tha.traineddata" -OutFile "$dst\tessdata\tha.traineddata"
+          $env:TESSDATA_PREFIX = (Resolve-Path "$dst\tessdata").Path
+          & "$dst\tesseract.exe" --list-langs
+
+      - name: Build exe
+        run: pyinstaller --noconfirm --clean Tempo.spec
+
+      - name: Self-test the built exe
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\Tempo.exe" -ArgumentList "--selftest","selftest.txt" -Wait -PassThru
+          Get-Content selftest.txt
+          if ($p.ExitCode -ne 0) { throw "selftest failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tempo-windows
+          path: dist/Tempo.exe
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Tempo.exe
+          generate_release_notes: true

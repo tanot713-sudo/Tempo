@@ -1,0 +1,22 @@
+# -*- mode: python ; coding: utf-8 -*-
+# build:  pyinstaller --noconfirm --clean Tempo.spec     (ได้ dist/Tempo.exe ไฟล์เดียว)
+import os
+from PyInstaller.utils.hooks import collect_all
+
+datas, binaries, hiddenimports = [("assets", "assets")], [], []
+for pkg in ("customtkinter", "holidays", "pypdfium2", "pypdfium2_raw"):
+    try:
+        d, b, h = collect_all(pkg)
+        datas += d
+        binaries += b
+        hiddenimports += h
+    except Exception:
+        pass
+if os.path.isdir(os.path.join("vendor", "tesseract")):      # Tesseract OCR (ภาษาไทย) ที่ CI เตรียมไว้
+    datas.append((os.path.join("vendor", "tesseract"), "tesseract"))
+
+a = Analysis(["main.py"], pathex=["."], binaries=binaries, datas=datas, hiddenimports=hiddenimports,
+             excludes=["pytest", "matplotlib", "numpy.tests"], noarchive=False)
+pyz = PYZ(a.pure)
+exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="Tempo", debug=False, strip=False, upx=False,
+          console=False, icon="assets/icon.ico", runtime_tmpdir=None)
