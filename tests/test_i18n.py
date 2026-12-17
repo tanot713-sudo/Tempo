@@ -55,8 +55,8 @@ def test_portable_dir_next_to_app(tmp_path, monkeypatch):
 def test_old_tempo_settings_are_copied(tmp_path, monkeypatch):
     monkeypatch.delenv("TEMPO_DATA", raising=False)
     monkeypatch.setattr(config, "app_dir", lambda: tmp_path / "app")
-    monkeypatch.setattr(config.os, "name", "posix")
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))     # Linux/macOS
+    monkeypatch.setenv("APPDATA", str(tmp_path / "cfg"))             # Windows
     old = tmp_path / "cfg" / "Tempo"
     old.mkdir(parents=True)
     (old / "projects.json").write_text("{}", encoding="utf-8")
