@@ -304,6 +304,8 @@ class App(ctk.CTk, _DnDBase):
         self._build_plan(self.page["plan"])
         self._build_holidays(self.page["holidays"])
         self._build_history(self.page["history"])
+        for f in self.page.values():                   # ซ้อนทุกหน้าไว้ช่องเดียวกัน สลับด้วย tkraise (ไม่ต้องจัดวางใหม่ทุกครั้ง)
+            f.grid(row=0, column=0, sticky="nsew")
 
         foot = ctk.CTkFrame(main, fg_color="transparent")
         foot.grid(row=4, column=0, sticky="ew", padx=24, pady=(6, 10))
@@ -348,11 +350,7 @@ class App(ctk.CTk, _DnDBase):
             on = k == key
             b.configure(text_color=T.ACCENT_INK if on else T.INK3)
             line.configure(fg_color=T.ACCENT if on else "transparent")
-        for k, f in self.page.items():
-            if k == key:
-                f.grid(row=0, column=0, sticky="nsew")
-            else:
-                f.grid_remove()
+        self.page[key].tkraise()
         if key == "history":
             self.refresh_history()
 

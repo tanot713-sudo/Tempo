@@ -71,7 +71,7 @@ GitHub → แท็บ **Actions** → รอบล่าสุด → **Artifa
 
 ## Build
 - ทุก push → workflow `Build PMPlan.exe` (Windows): เทสต์ → เตรียม Tesseract ไทย → PyInstaller → self-test ตัว exe ทั้งแบบปกติและแบบพกพา → อัปโหลด artifact
-- ออกเวอร์ชัน: `git tag v1.4.0 && git push origin v1.4.0` → แนบ `PMPlan.exe` + `PMPlan-portable.zip` ที่หน้า Releases
+- ออกเวอร์ชัน: `git tag v1.4.1 && git push origin v1.4.1` → แนบ `PMPlan.exe` + `PMPlan-portable.zip` ที่หน้า Releases
 - build ในเครื่อง: `build_windows.bat` · รันโค้ดตรง: `run_dev.bat` · บรรทัดคำสั่ง: `python -m tempo.cli 2027 --pdf ประกาศ.pdf`
 - ไอคอน: แก้ `assets/icon.svg` / `assets/icons/*.svg` แล้ว `pip install cairosvg && python tools/make_icon.py`
 

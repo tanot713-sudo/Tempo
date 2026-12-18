@@ -134,26 +134,41 @@ class PlanGrid(tk.Frame):
             self._rect(R, a * CW, 0, b * CW, self.H_MON, T.SURFACE if m % 2 else T.SURFACE2, ("hdr",))
             name = i18n.month_name(m) if (b - a) * CW > self.f_b.measure(i18n.month_name(m)) + 8 else i18n.month_short(m)
             R.create_text((a + b) * CW / 2, self.H_MON / 2, text=name, font=self.f_b, fill=T.INK, tags=("hdr",))
+        ty = HH + RH * len(plan.rows)
+        for r in range(len(plan.rows)):                   # พื้นแถว (สลับสี) ทีละแถว แทนทีละช่อง
+            R.create_rectangle(0, HH + r * RH, width, HH + (r + 1) * RH, fill=T.ZEBRA if r % 2 else T.SURFACE, outline="")
+        R.create_rectangle(0, ty, width, ty + self.TH, fill=T.SURFACE2, outline="")
+        chips = []
         for k, ci in enumerate(self.vis):
             c = plan.cols[ci]
             x0, x1 = k * CW, (k + 1) * CW
             self._day_header(R, k, c, x0, x1)
             col_bg = {"shift": T.WARN_BG, "manual": T.ACCENT_SOFT}.get(c.kind)
+            if c.skipped:
+                R.create_rectangle(x0, HH, x1, ty, fill=T.EMPTY, outline="")
+                R.create_image(x0, HH, image=self._hatch_img(x1 - x0 - 1, ty - HH), anchor="nw")
+            elif col_bg:
+                R.create_rectangle(x0, HH, x1, ty, fill=col_bg, outline="")
             for r, row in enumerate(plan.rows):
-                y0 = HH + r * RH
-                lab = "" if c.skipped else row.cells[ci]
-                bg = col_bg or (T.ZEBRA if r % 2 else T.SURFACE) if lab else (col_bg or (T.EMPTY2 if r % 2 else T.EMPTY))
-                self._rect(R, x0, y0, x1, y0 + RH, bg)
                 if c.skipped:
-                    self._hatch(R, x0, y0, x1, y0 + RH)
-                elif lab:
-                    self._chip(R, (x0 + x1) / 2, y0 + RH / 2, lab)
+                    continue
+                y0 = HH + r * RH
+                lab = row.cells[ci]
+                if lab:
+                    chips.append(((x0 + x1) / 2, y0 + RH / 2, lab, col_bg or (T.ZEBRA if r % 2 else T.SURFACE)))
                     what = t(LEVEL_KEY[lab])
                     self.tips[("R", ci, r)] = (x0, y0, x1, y0 + RH, "%s · %s\n%s" % (row.title, day_text(c.new), what))
-            ty = HH + RH * len(plan.rows)
-            self._rect(R, x0, ty, x1, ty + self.TH, T.SURFACE2)
+                elif not col_bg:
+                    R.create_rectangle(x0, y0, x1, y0 + RH, fill=T.EMPTY2 if r % 2 else T.EMPTY, outline="")
             tot = plan.totals[ci]
             R.create_text((x0 + x1) / 2, ty + self.TH / 2, text="–" if tot is None else str(tot), font=self.f_b, fill=T.INK)
+        for k in range(1, n + 1):                         # เส้นตาราง: เส้นละคอลัมน์/แถว ไม่ใช่ทุกช่อง
+            R.create_line(k * CW - 1, HH, k * CW - 1, ty + self.TH, fill=T.LINE)
+        for r in range(1, len(plan.rows) + 2):
+            y = HH + r * RH - 1 if r <= len(plan.rows) else ty + self.TH - 1
+            R.create_line(0, y, width, y, fill=T.LINE)
+        for cx, cy, lab, under in chips:
+            self._chip(R, cx, cy, lab, under)
         self.hl = R.create_rectangle(-10, -10, -5, -5, outline=T.ACCENT, width=2)
         R.configure(scrollregion=(0, 0, width, body_h), height=body_h)
         L.configure(height=body_h)
@@ -196,23 +211,35 @@ class PlanGrid(tk.Frame):
         cv.create_line(x1 - 1, y0, x1 - 1, y1, fill=T.LINE, tags=tags)
         cv.create_line(x0, y1 - 1, x1, y1 - 1, fill=T.LINE, tags=tags)
 
-    def _hatch(self, cv, x0, y0, x1, y1):
-        step = int(8 * self.sc)
-        for i in range(-int(y1 - y0), int(x1 - x0), step):
-            ax, ay, bx, by = x0 + i, y1 - 1, x0 + i + (y1 - y0), y0
-            if ax < x0:
-                ay, ax = y1 - (x0 - ax), x0
-            if bx > x1 - 1:
-                by, bx = y0 + (bx - (x1 - 1)), x1 - 1
-            cv.create_line(ax, ay, bx, by, fill=T.LINE)
+    _IMG = {}                                           # ภาพที่วาดไว้แล้ว (ลายข้าม / ชิป) ใช้ซ้ำ วาดบนจอเร็วกว่ารูปทรงเวกเตอร์มาก
 
-    def _chip(self, cv, cx, cy, lab):
+    def _hatch_img(self, w, h):
+        key = ("hatch", w, h, T.LINE, T.EMPTY)
+        if key not in self._IMG:                            # ภาพทึบ (ไม่มีโปร่งใส) = วาดบนจอแค่คัดลอก ไม่ต้องผสมสี
+            from PIL import Image, ImageDraw, ImageTk
+            im = Image.new("RGB", (max(w, 1), max(h, 1)), T.EMPTY)
+            d = ImageDraw.Draw(im)
+            step = max(int(8 * self.sc), 4)
+            for i in range(-h, w, step):
+                d.line([(i, h), (i + h, 0)], fill=T.LINE, width=1)
+            self._IMG[key] = ImageTk.PhotoImage(im, master=self)
+        return self._IMG[key]
+
+    def _chip_img(self, lab, under):
         bg, fg = T.chip_colors(lab)
         w, h, r = int(34 * self.sc), int(26 * self.sc), int(6 * self.sc)
-        x0, y0, x1, y1 = cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
-        pts = (x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1, x0, y1, x0, y1 - r,
-               x0, y0 + r, x0, y0)
-        cv.create_polygon(pts, smooth=True, fill=bg, outline=bg)
+        key = ("chip", bg, under, w, h, r)
+        if key not in self._IMG:
+            from PIL import Image, ImageDraw, ImageTk
+            k = 4                                           # วาดใหญ่แล้วย่อ = ขอบมนเนียน
+            im = Image.new("RGB", (w * k, h * k), under)
+            ImageDraw.Draw(im).rounded_rectangle((0, 0, w * k - 1, h * k - 1), radius=r * k, fill=bg)
+            self._IMG[key] = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS), master=self)
+        return self._IMG[key], fg
+
+    def _chip(self, cv, cx, cy, lab, under):
+        img, fg = self._chip_img(lab, under)
+        cv.create_image(cx, cy, image=img)
         cv.create_text(cx, cy, text=lab, font=self.f_chip, fill=fg)
 
     def _fit(self, text, font, width):

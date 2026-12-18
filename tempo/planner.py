@@ -1,5 +1,7 @@
 """แกนสร้างไฟล์ Import PM รายเดือน (PH1/PH2) จากแผนหลัก + วันหยุด"""
+import copy
 import datetime as dt
+import os
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -53,8 +55,28 @@ class PlanError(Exception):
 
 
 # ------------------------------------------------------------------ แผนหลัก
+_MASTER_CACHE = {}
+
+
 def read_master(path, layout=None):
+    """อ่านแผนหลัก (จำผลไว้ตามไฟล์ + เวลาแก้ไข: เปิดไฟล์ Excel ใหม่เฉพาะเมื่อไฟล์เปลี่ยน)"""
     lay = dict(DEFAULT_LAYOUT, **(layout or {}))
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_mtime_ns, st.st_size, tuple(sorted((k, str(v)) for k, v in lay.items())))
+    except OSError:
+        key = None
+    if key in _MASTER_CACHE:
+        return copy.deepcopy(_MASTER_CACHE[key])
+    rules = _read_master(path, lay)
+    if key:
+        if len(_MASTER_CACHE) > 16:
+            _MASTER_CACHE.clear()
+        _MASTER_CACHE[key] = copy.deepcopy(rules)
+    return rules
+
+
+def _read_master(path, lay):
     first_row, first_col, weeks = int(lay["first_row"]), int(lay["first_col"]), int(lay["weeks"])
     prefix = str(lay["code_prefix"]).upper()
     try:
