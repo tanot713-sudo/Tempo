@@ -51,7 +51,9 @@ H = 36
 
 
 def chip_colors(label):
-    """พื้น/ตัวอักษรของชิปในตารางแผน PM"""
+    """พื้น/ตัวอักษรของชิปในตารางแผน PM (ตัวเลข = จำนวนจุดของแผนรายวัน ใช้สีเดียวกับ W)"""
+    if str(label).isdigit():
+        return CHIP_W, CHIP_W_INK
     return {"W": (CHIP_W, CHIP_W_INK), "M": (CHIP_M, "#FFFFFF"), "M3": (CHIP_Q, "#FFFFFF"),
             "Y": (CHIP_Y, "#FFFFFF")}.get(label, (EMPTY, INK3))
 

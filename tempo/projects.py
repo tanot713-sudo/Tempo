@@ -216,7 +216,7 @@ class Store:
         p.pop("history", None)
         p.setdefault("layout", dict(DEFAULT_LAYOUT))
         p["rev"] = PROJECT_REV
-        errs = validate(p)
+        errs = [] if p.get("kind") == "daily" else validate(p)
         if errs:
             raise ValueError("; ".join(errs))
         return p
@@ -237,6 +237,9 @@ def file_sha(path):
 def masters_sha(p):
     """ลายนิ้วมือของแผนหลักทุกไฟล์ที่โครงการใช้ (ไฟล์เดียว = เท่ากับ sha ของไฟล์นั้น เข้ากับประวัติเดิม)"""
     import hashlib
+    if p.get("kind") == "daily":
+        from .daily import templates_sha
+        return templates_sha(p)
     paths = sorted(set(masters_of(p).values()) or {master_of(p)})
     if len(paths) == 1:
         return file_sha(paths[0])

@@ -1,5 +1,36 @@
 """จุดเริ่มต้นของโปรแกรม (ใช้เป็น entry ของ PyInstaller)"""
 import sys
+from pathlib import Path
+
+
+def _selftest_daily(daily, td, lines):
+    """แผนรายวันด้วยต้นแบบจำลอง: อ่านต้นแบบ, ส่งออกแบบชีต 22 และไฟล์ CMMS ของ ม.ค. 2027"""
+    import datetime as dt
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.cell(2, 1, "ประจำเดือน ธันวาคม ระหว่างวันที่ 1-31 ธันวาคม 2569")
+    ws.cell(3, 2, "Equipment")
+    for d in range(1, 32):
+        ws.cell(4, daily.FIRST_DAY_COL + d - 1, d)
+    for i, d in enumerate((1, 2, 3)):
+        ws.cell(5 + i, 2, "EQ-%d" % i)
+        ws.cell(5 + i, daily.FIRST_DAY_COL + d - 1, "A")
+    wb.save(td / "rep.xlsx")
+    (td / "c").mkdir()
+    wb = openpyxl.Workbook()
+    wb.active.append(["Equipment No", "Policy No", "Plan Start"])
+    wb.active.append(["EQ-0", 1, dt.datetime(2026, 12, 1)])
+    wb.save(td / "c" / "Plan_PM_A.xlsx")
+    p = daily.new_project("t", "t")
+    p["report"] = str(daily.import_report(td / "rep.xlsx", td / "tpl"))
+    p["cmms"] = str(daily.import_cmms(td / "c", td / "tpl"))
+    closed = {dt.date(2027, 1, 1): "x"}
+    rep = daily.write_report(p, 2027, [1], closed, td / "out", "plan")
+    res = daily.write_cmms(p, 2027, [1], closed, td / "out")
+    got = openpyxl.load_workbook(res.files[0]).active.cell(2, 3).value
+    lines.append("daily: report=%s cmms=%d files zip=%s first=%s" % (rep.exists(), len(res.files), res.zip_path.exists(), got))
+    return rep.exists() and res.zip_path.exists() and got == dt.datetime(2027, 1, 4)
 
 
 def selftest(out_path, sample=None):
@@ -52,6 +83,9 @@ def selftest(out_path, sample=None):
             pdf, page = plan_export.write_pdf(proj, 2027, {d: n for d, n in hol}, td)
             lines.append("plan export: xlsx=%s pdf=%s browser=%s" % (xl.exists(), bool(pdf), plan_export.find_browser()))
             ok &= xl.exists() and page.exists()
+        from tempo import daily
+        with tempfile.TemporaryDirectory() as td:
+            ok &= _selftest_daily(daily, Path(td), lines)
         import tkinter as tk
         from tkinterdnd2 import TkinterDnD               # ลากไฟล์มาวาง: ต้องโหลด tkdnd ของระบบนี้ได้
         root = tk.Tk()

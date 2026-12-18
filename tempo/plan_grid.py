@@ -99,7 +99,8 @@ class PlanGrid(tk.Frame):
         width = max(n * CW, 1)
         # ---- ซ้าย: หัว + ชื่อเครื่อง
         xs = (0, self.W_EQ, self.W_EQ + self.W_CODE, self.LW)
-        for i, key in enumerate(("g_eq", "g_code", "g_per")):
+        daily = plan.kind == "daily"
+        for i, key in enumerate(("g_team", "g_code", "g_count") if daily else ("g_eq", "g_code", "g_per")):
             self._rect(L, xs[i], 0, xs[i + 1], HH, T.SURFACE2, ("hdr",))
             L.create_text((xs[i] + xs[i + 1]) / 2, HH / 2, text=t(key), font=self.f_b, fill=T.INK2, tags=("hdr",))
         for r, row in enumerate(plan.rows):
@@ -110,8 +111,11 @@ class PlanGrid(tk.Frame):
             pad = int(12 * self.sc)
             title, cut = self._fit(row.title, self.f_b, self.W_EQ - 2 * pad)
             eqs, cut2 = self._fit(", ".join(row.equipment), self.f_s, self.W_EQ - 2 * pad)
-            L.create_text(pad, y + RH * 0.36, text=title, anchor="w", font=self.f_b, fill=T.INK)
-            L.create_text(pad, y + RH * 0.70, text=eqs, anchor="w", font=self.f_s, fill=T.INK3)
+            if eqs:
+                L.create_text(pad, y + RH * 0.36, text=title, anchor="w", font=self.f_b, fill=T.INK)
+                L.create_text(pad, y + RH * 0.70, text=eqs, anchor="w", font=self.f_s, fill=T.INK3)
+            else:
+                L.create_text(pad, y + RH / 2, text=title, anchor="w", font=self.f_b, fill=T.INK)
             if cut or cut2:
                 self.tips[("L", "eq", r)] = (0, y, self.W_EQ, y + RH, "%s\n%s" % (row.title, ", ".join(row.equipment)))
             L.create_text((xs[1] + xs[2]) / 2, y + RH / 2, text=row.code, font=self.f_b, fill=T.INK2)
@@ -156,7 +160,11 @@ class PlanGrid(tk.Frame):
                 lab = row.cells[ci]
                 if lab:
                     chips.append(((x0 + x1) / 2, y0 + RH / 2, lab, col_bg or (T.ZEBRA if r % 2 else T.SURFACE)))
-                    what = t(LEVEL_KEY[lab])
+                    if row.tips is not None:                    # แผนรายวัน: รายชื่อจุดของวันนั้น
+                        names = row.tips[ci]
+                        what = "\n".join(names[:12]) + ("\n" + t("more_points", n=len(names) - 12) if len(names) > 12 else "")
+                    else:
+                        what = t(LEVEL_KEY.get(lab, "lv_W"))
                     self.tips[("R", ci, r)] = (x0, y0, x1, y0 + RH, "%s · %s\n%s" % (row.title, day_text(c.new), what))
                 elif not col_bg:
                     R.create_rectangle(x0, y0, x1, y0 + RH, fill=T.EMPTY2 if r % 2 else T.EMPTY, outline="")
@@ -192,18 +200,24 @@ class PlanGrid(tk.Frame):
         self._rect(R, x0, y0, x1, y1, bg, ("hdr", tag, tag + "bg"))
         mid = (x0 + x1) / 2
         tid = R.create_text(mid, y0 + (y1 - y0) * 0.40, text=str(c.day.day), font=self.f_n, fill=ink, tags=("hdr", tag))
+        daily = self.plan.kind == "daily"
         if c.skipped:
             bx = R.bbox(tid)
             if bx:
                 R.create_line(bx[0] - 1, (bx[1] + bx[3]) / 2, bx[2] + 1, (bx[1] + bx[3]) / 2, fill=ink, tags=("hdr", tag))
-            label = t("g_skip")
+            label = t("g_off") if daily else t("g_skip")
+        elif daily:
+            label = i18n.weekday(c.new.weekday(), short=True)
         elif c.kind in ("shift", "manual"):
             label = "W%d %s" % (c.n, i18n.weekday(c.new.weekday(), short=True))
         else:
             label = "W%d" % c.n
         R.create_text(mid, y0 + (y1 - y0) * 0.78, text=label, font=self.f_sb if c.kind != "ok" else self.f_s, fill=sub,
                       tags=("hdr", tag))
-        tip = col_tip(c)
+        if daily:
+            tip = t("tip_off", day=day_text(c.old, False), why=reason(c)).rstrip() if c.skipped else ""
+        else:
+            tip = col_tip(c)
         self.tips[("H", k)] = (x0, y0, x1, y1, tip)
 
     def _rect(self, cv, x0, y0, x1, y1, fill, tags=()):

@@ -16,10 +16,11 @@ from tkinter import filedialog, messagebox, ttk
 import customtkinter as ctk
 from PIL import Image
 
-from . import APP_NAME, __version__, holidays_store, i18n, plan_export, plan_model, planner, projects, theme as T
+from . import APP_NAME, __version__, daily, holidays_store, i18n, plan_export, plan_model, planner, projects, theme as T
 from .plan_grid import PlanGrid
 from .popovers import DayEditor, PeriodPicker
 from .config import default_out_root, load_settings, portable_dir, resource_path, save_settings
+from .daily_setup import DailySetup
 from .editor import ProjectEditor
 from .holidays_src import display_name, library_available, library_holidays
 from .i18n import t
@@ -376,7 +377,7 @@ class App(ctk.CTk, _DnDBase):
         src.pack(side="right")
         self.src_lbl = ctk.CTkLabel(src, text="", font=self.F(12, "bold"), text_color=T.INK2)
         self.src_lbl.pack(side="left")
-        T.Tooltip(self.src_lbl, lambda: projects.master_for(self.project, self.phase) if self.project else "", self.F.tk(9))
+        T.Tooltip(self.src_lbl, self._source_path, self.F.tk(9))
         ctk.CTkButton(src, text=t("change").rstrip("…."), width=0, height=28, fg_color="transparent", hover_color=T.GHOST_H,
                       text_color=T.ACCENT_INK, font=self.F(12), corner_radius=T.R_SM, command=self.pick_phase_master
                       ).pack(side="left", padx=(4, 0))
@@ -389,7 +390,7 @@ class App(ctk.CTk, _DnDBase):
         self.grid_view.grid(row=0, column=0, sticky="new", padx=2, pady=(2, 0))
         self.plan_empty = ctk.CTkLabel(gc, text="", font=self.F(12), text_color=T.INK3, fg_color=T.SURFACE)
         ctk.CTkFrame(gc, fg_color=T.LINE, height=1, corner_radius=0).grid(row=1, column=0, sticky="ew", padx=1)
-        leg = ctk.CTkFrame(gc, fg_color="transparent")
+        leg = self.legend = ctk.CTkFrame(gc, fg_color="transparent")
         leg.grid(row=2, column=0, sticky="w", padx=14, pady=10)
         for lab, key in (("W", "lv_W"), ("M", "lv_M"), ("M3", "lv_M3"), ("Y", "lv_Y")):
             bg, fg = T.chip_colors(lab)
@@ -417,8 +418,11 @@ class App(ctk.CTk, _DnDBase):
     def _phase_seg(self):
         for w in self.phase_seg_box.winfo_children():
             w.destroy()
-        phases = self.project["phases"]
-        labels = {ph: "%s · %s" % (ph, i18n.weekday(c["weekday"], short=len(phases) > 2)) for ph, c in phases.items()}
+        phases = self._sources()
+        if daily.is_daily(self.project):
+            labels = {"report": t("src_report"), "cmms": t("src_cmms")}
+        else:
+            labels = {ph: "%s · %s" % (ph, i18n.weekday(c["weekday"], short=len(phases) > 2)) for ph, c in phases.items()}
         if self.phase not in phases:
             self.phase = next(iter(phases))
         seg = ctk.CTkSegmentedButton(self.phase_seg_box, values=list(labels.values()), height=T.H, font=self.F(13),
@@ -427,6 +431,20 @@ class App(ctk.CTk, _DnDBase):
                                      command=lambda v: self.set_phase(next(p for p, l in labels.items() if l == v)))
         seg.set(labels[self.phase])
         seg.pack(side="left")
+
+    def _source_path(self):
+        p = self.project
+        if not p:
+            return ""
+        if daily.is_daily(p):
+            return p.get("report_name" if self.phase == "report" else "cmms_name") or ""
+        return projects.master_for(p, self.phase)
+
+    def _sources(self):
+        """แถบเลือกด้านบนหน้าแผน: Phase (แบบ DLT) หรือ แผนส่งลูกค้า / CMMS (แผนรายวัน)"""
+        if daily.is_daily(self.project):
+            return {k: {} for k in daily.SOURCES}
+        return self.project["phases"]
 
     def set_phase(self, ph):
         self.phase = ph
@@ -462,6 +480,9 @@ class App(ctk.CTk, _DnDBase):
             self.render_plan()
 
     def pick_phase_master(self):
+        if daily.is_daily(self.project):
+            self.edit_project()
+            return
         path = filedialog.askopenfilename(title=t("pick_master", ph=self.phase), filetypes=[("Excel", "*.xlsx *.xlsm")])
         if not path:
             return
@@ -478,14 +499,21 @@ class App(ctk.CTk, _DnDBase):
         if not self.project:
             return
         p = self.project
-        if self.phase not in p["phases"]:
-            self.phase = next(iter(p["phases"]))
+        srcs = self._sources()
+        if self.phase not in srcs:
+            self.phase = next(iter(srcs))
         self.plan = plan_model.build(p, self.year, self._closed(), self.phase)
         self.per_btn.configure(text=self.period_text() + "  ▾")
-        self.src_lbl.configure(text=self._short(Path(projects.master_for(p, self.phase)).name, 44))
+        if daily.is_daily(p):
+            name = p.get("report_name" if self.phase == "report" else "cmms_name") or ""
+            self.legend.grid_remove()
+        else:
+            name = Path(projects.master_for(p, self.phase)).name
+            self.legend.grid()
+        self.src_lbl.configure(text=self._short(name, 44))
         self.grid_view.set_plan(self.plan, self.plan_month)
         if not self.plan.rows:
-            self.plan_empty.configure(text=t("plan_empty"))
+            self.plan_empty.configure(text=self.plan.error if daily.is_daily(p) and self.plan.error else t("plan_empty"))
             self.plan_empty.place(relx=0.5, rely=0.45, anchor="center")
         else:
             self.plan_empty.place_forget()
@@ -515,7 +543,8 @@ class App(ctk.CTk, _DnDBase):
                 ctk.CTkLabel(top, text="→  %s %d %s" % (i18n.weekday(c.new.weekday(), True), c.new.day, i18n.month_short(c.new.month)),
                              font=self.F(12, "bold"), text_color=T.WARN if c.kind == "shift" else T.ACCENT_INK).pack(side="left", padx=(8, 0))
             else:
-                ctk.CTkLabel(top, text=t("skip_week_lbl"), font=self.F(12), text_color=T.INK2).pack(side="left", padx=(8, 0))
+                ctk.CTkLabel(top, text=t("off_day_lbl" if self.plan.kind == "daily" else "skip_week_lbl"), font=self.F(12),
+                             text_color=T.INK2).pack(side="left", padx=(8, 0))
             if c.kind in ("manual", "mskip"):
                 ctk.CTkLabel(top, text=" %s " % t("tag_manual"), font=self.F(10, "bold"), text_color=T.ACCENT_INK,
                              fg_color=T.ACCENT_SOFT, corner_radius=T.R_SM, height=18).pack(side="left", padx=(6, 0))
@@ -546,6 +575,8 @@ class App(ctk.CTk, _DnDBase):
         self._open_day(ci, ax - 160, ay + 6)
 
     def _open_day(self, ci, x, y):
+        if self.plan.kind == "daily":                 # แผนรายวัน: วันทำงานคำนวณจากวันหยุด ไม่มีการย้ายวันเอง
+            return
         col = self.plan.cols[ci]
         taken = {c.new for c in self.plan.cols if c.month == col.month and c.new and c is not col}
         ov = projects.overrides_for(self.project, self.year).get(self.phase, {})
@@ -713,6 +744,8 @@ class App(ctk.CTk, _DnDBase):
 
     def _master_error(self, p):
         """ตรวจว่าเปิดแผนหลักของทุก Phase ได้ไหม จำผลไว้จนกว่าไฟล์หรือรูปแบบจะเปลี่ยน (เปิด Excel ทุกครั้งทำให้ช้า)"""
+        if daily.is_daily(p):
+            return daily.check(p)
         paths = sorted(set(projects.masters_of(p).values()))
         try:
             key = tuple((x, os.stat(x).st_mtime_ns, os.stat(x).st_size) if x else ("",) for x in paths) + (
@@ -748,7 +781,10 @@ class App(ctk.CTk, _DnDBase):
                          buttons=[("regenerate", self.generate, "sheet")])
 
     def edit_project(self):
-        ProjectEditor(self, self.project, self._save_project)
+        if daily.is_daily(self.project):
+            DailySetup(self, self.project, self._save_project)
+        else:
+            ProjectEditor(self, self.project, self._save_project)
 
     def _save_project(self, p):
         self.store.upsert(p)
@@ -771,14 +807,18 @@ class App(ctk.CTk, _DnDBase):
 
     def new_menu(self):
         b = self.new_btn
-        self._popup([(t("new_blank"), self.new_blank), (t("new_copy"), self.duplicate_project), None,
-                     (t("new_import"), self.import_project)], b.winfo_rootx(), b.winfo_rooty() - 96)
+        self._popup([(t("new_blank"), self.new_blank), (t("new_daily"), self.new_daily), (t("new_copy"), self.duplicate_project), None,
+                     (t("new_import"), self.import_project)], b.winfo_rootx(), b.winfo_rooty() - 120)
+
+    def new_daily(self):
+        DailySetup(self, None, self._save_project)
 
     def new_blank(self):
         ProjectEditor(self, projects.blank_project(), self._save_project)
 
     def duplicate_project(self):
-        ProjectEditor(self, self.store.duplicate(self.project["id"]), self._save_project)
+        dup = self.store.duplicate(self.project["id"])
+        (DailySetup if daily.is_daily(dup) else ProjectEditor)(self, dup, self._save_project)
 
     def project_menu(self):
         has_moves = bool(projects.overrides_for(self.project, self.year))
@@ -888,6 +928,12 @@ class App(ctk.CTk, _DnDBase):
         """คอลัมน์ 'ผลต่อวัน PM' ของตารางวันหยุด: วันหยุดนี้ทำให้วัน PM ของ Phase ไหนเลื่อน/ข้าม"""
         p = self.project
         if not p:
+            return
+        if daily.is_daily(p):
+            for iid in self.tree.get_children():
+                d = dt.date.fromisoformat(iid)
+                on = iid in {x.isoformat() for x in self._closed()}
+                self.tree.set(iid, "pm", t("pm_daily_shift") if on and d.weekday() < 5 else "")
             return
         data = planner.preview(self.year, p["phases"], self._closed(), p.get("skip_songkran", True), p.get("skip_year_end", True),
                                projects.overrides_for(p, self.year), projects.notes_for(p, self.year))
@@ -1162,6 +1208,9 @@ class App(ctk.CTk, _DnDBase):
         if not self.project or self.busy:
             return
         project, year, closed, month, out = self.project, self.year, self._closed(), self.plan_month, self._ensure_out()
+        if daily.is_daily(project):
+            self._export_daily(kind, project, year, closed, month, out)
+            return
         if kind == "xlsx":
             try:
                 path = plan_export.write_xlsx(project, year, closed, out, month)
@@ -1180,6 +1229,30 @@ class App(ctk.CTk, _DnDBase):
                 self.q.put(("err", t("error", e=e)))
         threading.Thread(target=work, daemon=True).start()
         self.after(100, self._poll)
+
+    def _export_daily(self, kind, project, year, closed, month, out):
+        months = [month] if month else list(range(1, 13))
+        name = plan_export.base_name(project, year, month)
+        self._set_busy(True, t("making_pdf") if kind == "pdf" else "")
+
+        def work():
+            try:
+                if kind == "xlsx":
+                    self.q.put(("plan_ready", daily.write_report(project, year, months, closed, out, name)))
+                else:
+                    page = Path(out) / (name + ".html")
+                    page.write_text(daily.html_report(project, year, months, closed), encoding="utf-8")
+                    pdf = page.with_suffix(".pdf")
+                    self.q.put(("pdf_ready", ((pdf if plan_export.html_to_pdf(page, pdf, timeout=240) else None), page)))
+            except Exception as e:
+                self.q.put(("err", t("error", e=e)))
+        threading.Thread(target=work, daemon=True).start()
+        self.after(100, self._poll)
+
+    def _plan_ready(self, path):
+        out = str(path.parent)
+        self.show_notice(lambda: t("exported_plan", name=path.name),
+                         buttons=[("open_file", lambda: open_path(path), "sheet"), ("open_folder", lambda: open_path(out), "folder")])
 
     def _pdf_ready(self, res):
         pdf, page = res
@@ -1206,7 +1279,10 @@ class App(ctk.CTk, _DnDBase):
         flagged = sum(1 for r in self.rows.values() if r.enabled and r.note.startswith("⚠"))
         if flagged and not messagebox.askyesno(APP_NAME, t("confirm_flagged", n=flagged)):
             return
-        opts = projects.options_for(self.project, self.year, self.out_dir)
+        is_daily = daily.is_daily(self.project)
+        opts = None if is_daily else projects.options_for(self.project, self.year, self.out_dir)
+        months = [self.plan_month] if self.plan_month else list(range(1, 13))
+        out_dir = self.out_dir
         try:
             Path(self.out_dir).mkdir(parents=True, exist_ok=True)
         except Exception as e:
@@ -1218,7 +1294,12 @@ class App(ctk.CTk, _DnDBase):
 
         def work():
             try:
-                res = planner.generate(opts, closed, srcs, progress=lambda i, n, m: self.q.put(("prog", (i, n, m))))
+                prog = lambda i, n, m: self.q.put(("prog", (i, n, m)))
+                if is_daily:
+                    res = daily.write_cmms(project, year, months, closed, out_dir,
+                                           progress=lambda i, n, m: prog(i, n, i18n.month_name(m)))
+                else:
+                    res = planner.generate(opts, closed, srcs, progress=prog)
                 projects.record_generation(project, year, res, closed)
                 self.q.put(("gen_done", res))
             except planner.PlanError as e:
@@ -1308,6 +1389,9 @@ class App(ctk.CTk, _DnDBase):
                     i, n, m = data
                     self.gen_btn.configure(text=t("generating", i=i, n=n))
                     self.status.configure(text="%s" % m)
+                elif kind == "plan_ready":
+                    self._set_busy(False)
+                    self._plan_ready(data)
                 elif kind == "pdf_ready":
                     self._set_busy(False)
                     self._pdf_ready(data)

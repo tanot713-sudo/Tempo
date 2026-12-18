@@ -31,7 +31,8 @@ class Row:
     title: str
     equipment: list
     tokens: list
-    cells: list = field(default_factory=list)      # ป้ายต่อคอลัมน์: "" | W | M | M3 | Y
+    cells: list = field(default_factory=list)      # ป้ายต่อคอลัมน์: "" | W | M | M3 | Y  (แผนรายวัน: จำนวนจุด)
+    tips: list = None                                # แผนรายวัน: รายชื่อจุดต่อคอลัมน์
 
 
 @dataclass
@@ -43,6 +44,7 @@ class Plan:
     totals: list                                     # จำนวนรายการ (อุปกรณ์ x Policy) ต่อคอลัมน์  None = ข้าม
     changes: list                                    # คอลัมน์ที่ไม่ใช่ ok เรียงตามวัน
     error: str = ""
+    kind: str = "weekly"                             # weekly (แบบ DLT) | daily (แผนรายวันแยกทีม)
 
     def month_cols(self, month):
         return [i for i, c in enumerate(self.cols) if month is None or c.month == month]
@@ -78,8 +80,47 @@ def cell_label(rule, month, n):
     return "W" if "W1" in rule["tokens"] else ""
 
 
+def build_daily(p, year, closed, source):
+    """แผนรายวัน: แถว = ทีม/ไฟล์, คอลัมน์ = วันจันทร์-ศุกร์ (วันหยุด = คอลัมน์ข้าม), ช่อง = จำนวนจุดวันนั้น"""
+    from . import daily
+    from .i18n import t
+    import calendar
+    import datetime as dt
+    try:
+        grp = daily.groups(p, source)
+    except Exception as e:
+        return Plan(source, year, [], [], [], [], str(e), kind="daily")
+    cols, data, count = [], {}, {}
+    for m in range(1, 13):
+        work = daily.work_days(year, m, closed)
+        rank = {d: i + 1 for i, d in enumerate(work)}
+        by = {}
+        for g, eq, d in daily.assignments(p, source, year, m, closed):
+            by.setdefault(d, {}).setdefault(g, []).append(eq)
+            if m == 1:
+                count[g] = count.get(g, 0) + 1
+        for i in range(1, calendar.monthrange(year, m)[1] + 1):
+            d = dt.date(year, m, i)
+            if d.weekday() >= 5:
+                continue
+            if d in rank:
+                cols.append(Col(m, rank[d], d, d, "ok"))
+                data[len(cols) - 1] = by.get(d, {})
+            else:
+                cols.append(Col(m, 0, d, None, "skip", closed.get(d, "") if hasattr(closed, "get") else ""))
+    rows = []
+    for g, title in grp:
+        tips = [data.get(ci, {}).get(g, []) for ci in range(len(cols))]
+        rows.append(Row(g, title, [], [t("n_points", n=count.get(g, 0))], [str(len(x)) if x else "" for x in tips], tips))
+    totals = [None if c.skipped else sum(len(v) for v in data.get(ci, {}).values()) for ci, c in enumerate(cols)]
+    changes = [c for c in cols if c.skipped]
+    return Plan(source, year, cols, rows, totals, changes, "", kind="daily")
+
+
 def build(project, year, closed, phase):
     p = project
+    if p.get("kind") == "daily":
+        return build_daily(p, year, closed, phase)
     cfg = p["phases"][phase]
     try:
         rules = planner.read_master(projects.master_for(p, phase), p.get("layout"))
